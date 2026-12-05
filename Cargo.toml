@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/riffbox-core",
+    "crates/riffbox-providers",
     "crates/riffbox-cli",
 ]
 
@@ -13,7 +14,10 @@ repository = "https://github.com/pirotehnikng-cloud/RiffBox"
 description = "Open-source Rust music streamer and recommendation player aggregating open metadata and multi-source audio backends."
 
 [workspace.dependencies]
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-async-trait = "0.1"
