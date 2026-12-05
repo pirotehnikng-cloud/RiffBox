@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.2.2] - 2026-12-05
+
+### Added
+- `DeezerProvider` in `riffbox-providers` as an automatic fallback for track search and artist radio when MusicBrainz/ListenBrainz is unreachable
+- Optional `PROXY` field (`http://` / `socks5://`) in the Winamp GUI (also auto-reads `HTTPS_PROXY` / `HTTP_PROXY` env vars)
+
 ## [0.2.1] - 2026-12-05
 
 ### Fixed

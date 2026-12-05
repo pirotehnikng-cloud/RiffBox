@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, Proxy};
 use riffbox_core::{MetadataCatalog, RiffBoxError, Track};
 use serde::Deserialize;
 use std::error::Error as StdError;
@@ -15,9 +15,18 @@ pub struct MusicBrainzCatalog {
 
 impl MusicBrainzCatalog {
     pub fn new() -> Result<Self, RiffBoxError> {
-        let client = Client::builder()
+        Self::with_proxy(None)
+    }
+
+    pub fn with_proxy(proxy_url: Option<&str>) -> Result<Self, RiffBoxError> {
+        let mut builder = Client::builder()
             .user_agent(USER_AGENT)
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(7));
+        if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let proxy = Proxy::all(url).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+            builder = builder.proxy(proxy);
+        }
+        let client = builder
             .build()
             .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
         Ok(Self { client })

@@ -2,7 +2,9 @@
 
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
 use riffbox_core::{AudioStream, MetadataCatalog, ProviderChain, Recommender, Track};
-use riffbox_providers::{ListenBrainzRecommender, MusicBrainzCatalog, YtDlpProvider};
+use riffbox_providers::{
+    DeezerProvider, ListenBrainzRecommender, MusicBrainzCatalog, YtDlpProvider,
+};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
@@ -42,6 +44,7 @@ struct RiffBoxApp {
     tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
     query: String,
+    proxy_url: String,
     playlist: Vec<Track>,
     selected: Option<usize>,
     current_index: Option<usize>,
@@ -69,11 +72,16 @@ impl RiffBoxApp {
         let rt = Runtime::new().expect("failed to create tokio runtime");
         let (tx, rx) = mpsc::channel();
 
+        let default_proxy = std::env::var("HTTPS_PROXY")
+            .or_else(|_| std::env::var("HTTP_PROXY"))
+            .unwrap_or_default();
+
         Self {
             rt,
             tx,
             rx,
             query: "Dire Straits".to_string(),
+            proxy_url: default_proxy,
             playlist: Vec::new(),
             selected: None,
             current_index: None,
@@ -101,20 +109,33 @@ impl RiffBoxApp {
             return;
         }
         self.busy = true;
-        self.status_line = format!("SEARCHING MUSICBRAINZ: {}...", query.to_uppercase());
+        self.status_line = format!("SEARCHING: {}...", query.to_uppercase());
         let tx = self.tx.clone();
         let ctx = ctx.clone();
+        let proxy = self.proxy_url.clone();
 
         self.rt.spawn(async move {
-            let res = match MusicBrainzCatalog::new() {
+            let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
+            let mut source = "MUSICBRAINZ";
+            let mut res = match MusicBrainzCatalog::with_proxy(proxy_opt) {
                 Ok(catalog) => catalog
                     .search_tracks(&query, 15)
                     .await
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
             };
+
+            if res.is_err() {
+                if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
+                    if let Ok(tracks) = deezer.search_tracks(&query, 15).await {
+                        source = "DEEZER";
+                        res = Ok(tracks);
+                    }
+                }
+            }
+
             let _ = tx.send(AppEvent::TracksLoaded {
-                label: format!("MUSICBRAINZ: {query}"),
+                label: format!("{source}: {query}"),
                 tracks: res,
             });
             ctx.request_repaint();
@@ -138,14 +159,13 @@ impl RiffBoxApp {
         }
 
         self.busy = true;
-        self.status_line = format!(
-            "TUNING LISTENBRAINZ RADIO: {}...",
-            seed_artist.to_uppercase()
-        );
+        self.status_line = format!("TUNING RADIO: {}...", seed_artist.to_uppercase());
         let tx = self.tx.clone();
         let ctx = ctx.clone();
+        let proxy = self.proxy_url.clone();
 
         self.rt.spawn(async move {
+            let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
             let seed = Track {
                 mbid: None,
                 title: String::new(),
@@ -153,12 +173,23 @@ impl RiffBoxApp {
                 album: None,
                 duration_secs: None,
             };
-            let res = match ListenBrainzRecommender::new() {
-                Ok(rec) => rec.recommend(&[seed], 15).await.map_err(|e| e.to_string()),
+            let mut source = "LISTENBRAINZ RADIO";
+            let mut res = match ListenBrainzRecommender::with_proxy(proxy_opt) {
+                Ok(rec) => rec.recommend(&[seed.clone()], 15).await.map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
             };
+
+            if res.is_err() {
+                if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
+                    if let Ok(tracks) = deezer.recommend(&[seed], 15).await {
+                        source = "DEEZER RADIO";
+                        res = Ok(tracks);
+                    }
+                }
+            }
+
             let _ = tx.send(AppEvent::TracksLoaded {
-                label: format!("RADIO: {seed_artist}"),
+                label: format!("{source}: {seed_artist}"),
                 tracks: res,
             });
             ctx.request_repaint();
@@ -583,6 +614,20 @@ impl eframe::App for RiffBoxApp {
                             if enter || winamp_btn(ui, "SEARCH", self.busy).clicked() {
                                 self.spawn_search(ctx);
                             }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("PROXY")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.proxy_url)
+                                    .desired_width(ui.available_width())
+                                    .font(FontId::new(11.5, FontFamily::Monospace))
+                                    .hint_text("optional: http://127.0.0.1:port or socks5://..."),
+                            );
                         });
                     });
 
