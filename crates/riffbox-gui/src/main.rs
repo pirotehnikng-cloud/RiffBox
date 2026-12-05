@@ -309,7 +309,11 @@ fn winamp_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     } else {
         Color32::from_rgb(45, 48, 60)
     };
-    let text_color = if active { AMBER } else { Color32::from_gray(230) };
+    let text_color = if active {
+        AMBER
+    } else {
+        Color32::from_gray(230)
+    };
     let button = egui::Button::new(RichText::new(label).monospace().strong().color(text_color))
         .fill(fill)
         .stroke(Stroke::new(1.0, BORDER_LIGHT))
@@ -330,7 +334,10 @@ impl eframe::App for RiffBoxApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
 
-        let current_track = self.current_index.and_then(|i| self.playlist.get(i)).cloned();
+        let current_track = self
+            .current_index
+            .and_then(|i| self.playlist.get(i))
+            .cloned();
         let total_secs = current_track
             .as_ref()
             .and_then(|t| t.duration_secs)
@@ -501,8 +508,7 @@ impl eframe::App for RiffBoxApp {
                                     }
                                 }
                             }
-                            if winamp_btn(ui, "|>", self.play_state == PlayState::Playing)
-                                .clicked()
+                            if winamp_btn(ui, "|>", self.play_state == PlayState::Playing).clicked()
                             {
                                 if self.play_state == PlayState::Paused {
                                     self.play_state = PlayState::Playing;
@@ -510,14 +516,12 @@ impl eframe::App for RiffBoxApp {
                                     self.play_index(idx, ctx);
                                 }
                             }
-                            if winamp_btn(ui, "||", self.play_state == PlayState::Paused)
-                                .clicked()
+                            if winamp_btn(ui, "||", self.play_state == PlayState::Paused).clicked()
                                 && self.play_state == PlayState::Playing
                             {
                                 self.play_state = PlayState::Paused;
                             }
-                            if winamp_btn(ui, "[]", self.play_state == PlayState::Stopped)
-                                .clicked()
+                            if winamp_btn(ui, "[]", self.play_state == PlayState::Stopped).clicked()
                             {
                                 self.stop_child();
                                 self.play_state = PlayState::Stopped;
