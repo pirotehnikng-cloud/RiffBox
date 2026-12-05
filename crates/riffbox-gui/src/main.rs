@@ -138,7 +138,10 @@ impl RiffBoxApp {
         }
 
         self.busy = true;
-        self.status_line = format!("TUNING LISTENBRAINZ RADIO: {}...", seed_artist.to_uppercase());
+        self.status_line = format!(
+            "TUNING LISTENBRAINZ RADIO: {}...",
+            seed_artist.to_uppercase()
+        );
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
