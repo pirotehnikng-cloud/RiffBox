@@ -136,15 +136,9 @@ fn is_noisy_title(title: &str) -> bool {
 fn format_selector(quality: QualityPreset) -> &'static str {
     match quality {
         QualityPreset::Best => "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
-        QualityPreset::High320 => {
-            "bestaudio[abr<=320][ext=m4a]/bestaudio[abr<=320]/bestaudio"
-        }
-        QualityPreset::Medium192 => {
-            "bestaudio[abr<=192][ext=m4a]/bestaudio[abr<=192]/bestaudio"
-        }
-        QualityPreset::Low128 => {
-            "bestaudio[abr<=128][ext=m4a]/bestaudio[abr<=128]/bestaudio"
-        }
+        QualityPreset::High320 => "bestaudio[abr<=320][ext=m4a]/bestaudio[abr<=320]/bestaudio",
+        QualityPreset::Medium192 => "bestaudio[abr<=192][ext=m4a]/bestaudio[abr<=192]/bestaudio",
+        QualityPreset::Low128 => "bestaudio[abr<=128][ext=m4a]/bestaudio[abr<=128]/bestaudio",
     }
 }
 

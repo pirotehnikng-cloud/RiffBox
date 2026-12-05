@@ -19,9 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.0] - 2026-12-05
 
 ### Added
-- `QualityPreset` (`BEST`, `320k`, `192k`, `128k`) bitrate selector in `riffbox-core`, `YtDlpProvider`, and the Winamp GUI
+- `QualityPreset` (`BEST`, `320k`, `192k`, `128k`) bitrate selector in `riffbox-core`, `YtDlpProvider`, and the desktop GUI
 - `TorrentProvider` powered by `librqbit` for opening `magnet:` links and streaming individual FLAC/MP3/M4A/OGG/WAV files
-- One-click `GET YT-DLP` installer button in the Winamp GUI for full-length YouTube/SoundCloud tracks
+- One-click `GET YT-DLP` installer button in the desktop GUI for full-length YouTube/SoundCloud tracks
 
 ## [0.3.3] - 2026-12-05
 
@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Enable full default `rodio` decoders alongside `symphonia-all` for reliable MP3/audio playback
-- Surface `AudioEngine` device/decoder errors directly in the Winamp LCD status line
+- Surface `AudioEngine` device/decoder errors directly in the LCD status line
 
 ## [0.3.0] - 2026-12-05
 
@@ -50,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `DeezerProvider` in `riffbox-providers` as an automatic fallback for track search and artist radio when MusicBrainz/ListenBrainz is unreachable
-- Optional `PROXY` field (`http://` / `socks5://`) in the Winamp GUI (also auto-reads `HTTPS_PROXY` / `HTTP_PROXY` env vars)
+- Optional `PROXY` field (`http://` / `socks5://`) in the desktop GUI (also auto-reads `HTTPS_PROXY` / `HTTP_PROXY` env vars)
 
 ## [0.2.1] - 2026-12-05
 
@@ -61,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.0] - 2026-12-05
 
 ### Added
-- `riffbox-gui`: Winamp-inspired desktop GUI (`eframe`/`egui`) with green LCD display, animated spectrum analyzer, transport controls, MusicBrainz search, ListenBrainz Radio recommendations, and `yt-dlp` stream resolution
+- `riffbox-gui`: Retro Hi-Fi deck desktop GUI (`eframe`/`egui`) with green LCD display, animated spectrum analyzer, transport controls, MusicBrainz search, ListenBrainz Radio recommendations, and `yt-dlp` stream resolution
 - Portable Windows `.exe` (`riffbox.exe`) with static CRT and `windows_subsystem = "windows"` (no console flash)
 
 ## [0.1.0] - 2026-12-05

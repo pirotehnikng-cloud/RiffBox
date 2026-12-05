@@ -535,7 +535,7 @@ fn draw_spectrum(ui: &mut egui::Ui, playing: bool, time: f64) {
     }
 }
 
-fn winamp_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+fn deck_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     let fill = if active {
         Color32::from_rgb(66, 72, 90)
     } else {
@@ -592,7 +592,7 @@ impl eframe::App for RiffBoxApp {
                     .inner_margin(egui::Margin::same(10.0)),
             )
             .show(ctx, |ui| {
-                // Classic Winamp Title Bar
+                // Deck Title Bar
                 egui::Frame::none()
                     .fill(PANEL_BG)
                     .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
@@ -624,38 +624,11 @@ impl eframe::App for RiffBoxApp {
                                 },
                             );
                         });
-
-                        ui.add_space(6.0);
-
-                        // Bitrate / Quality Selector + Full-Track yt-dlp installer
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("BITRATE")
-                                    .font(FontId::new(11.0, FontFamily::Monospace))
-                                    .color(LCD_DIM),
-                            );
-                            for preset in QualityPreset::all() {
-                                if winamp_btn(ui, preset.label(), self.quality == *preset).clicked()
-                                {
-                                    self.quality = *preset;
-                                }
-                            }
-                            if !self.ytdlp_ready {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if winamp_btn(ui, "GET YT-DLP", true).clicked() {
-                                            self.spawn_download_ytdlp(ctx);
-                                        }
-                                    },
-                                );
-                            }
-                        });
                     });
 
                 ui.add_space(6.0);
 
-                // Main Winamp LCD + Spectrum Deck
+                // Main LCD + Spectrum Deck
                 egui::Frame::none()
                     .fill(PANEL_BG)
                     .stroke(Stroke::new(1.0_f32, BORDER_DARK))
@@ -767,14 +740,14 @@ impl eframe::App for RiffBoxApp {
 
                         // Transport Controls + Volume
                         ui.horizontal(|ui| {
-                            if winamp_btn(ui, "|<", false).clicked() {
+                            if deck_btn(ui, "|<", false).clicked() {
                                 if let Some(idx) = self.current_index.or(self.selected) {
                                     if idx > 0 {
                                         self.play_index(idx - 1, ctx);
                                     }
                                 }
                             }
-                            if winamp_btn(ui, "|>", self.play_state == PlayState::Playing).clicked()
+                            if deck_btn(ui, "|>", self.play_state == PlayState::Playing).clicked()
                             {
                                 if self.play_state == PlayState::Paused {
                                     self.audio.resume();
@@ -783,20 +756,20 @@ impl eframe::App for RiffBoxApp {
                                     self.play_index(idx, ctx);
                                 }
                             }
-                            if winamp_btn(ui, "||", self.play_state == PlayState::Paused).clicked()
+                            if deck_btn(ui, "||", self.play_state == PlayState::Paused).clicked()
                                 && self.play_state == PlayState::Playing
                             {
                                 self.audio.pause();
                                 self.play_state = PlayState::Paused;
                             }
-                            if winamp_btn(ui, "[]", self.play_state == PlayState::Stopped).clicked()
+                            if deck_btn(ui, "[]", self.play_state == PlayState::Stopped).clicked()
                             {
                                 self.audio.stop();
                                 self.play_state = PlayState::Stopped;
                                 self.elapsed_secs = 0.0;
                                 self.status_line = "STOPPED".to_string();
                             }
-                            if winamp_btn(ui, ">|", false).clicked() {
+                            if deck_btn(ui, ">|", false).clicked() {
                                 if let Some(idx) = self.current_index.or(self.selected) {
                                     if idx + 1 < self.playlist.len() {
                                         self.play_index(idx + 1, ctx);
@@ -806,7 +779,7 @@ impl eframe::App for RiffBoxApp {
 
                             ui.separator();
 
-                            if winamp_btn(ui, "RADIO", false).clicked() {
+                            if deck_btn(ui, "RADIO", false).clicked() {
                                 self.spawn_radio(ctx);
                             }
 
@@ -840,7 +813,7 @@ impl eframe::App for RiffBoxApp {
                                     .color(LCD_DIM),
                             );
                             for preset in QualityPreset::all() {
-                                if winamp_btn(ui, preset.label(), self.quality == *preset).clicked()
+                                if deck_btn(ui, preset.label(), self.quality == *preset).clicked()
                                 {
                                     self.quality = *preset;
                                 }
@@ -849,7 +822,7 @@ impl eframe::App for RiffBoxApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if winamp_btn(ui, "GET YT-DLP", true).clicked() {
+                                        if deck_btn(ui, "GET YT-DLP", true).clicked() {
                                             self.spawn_download_ytdlp(ctx);
                                         }
                                     },
@@ -875,7 +848,7 @@ impl eframe::App for RiffBoxApp {
                             );
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if enter || winamp_btn(ui, "SEARCH", self.busy).clicked() {
+                            if enter || deck_btn(ui, "SEARCH", self.busy).clicked() {
                                 self.spawn_search(ctx);
                             }
                         });
@@ -897,7 +870,7 @@ impl eframe::App for RiffBoxApp {
 
                 ui.add_space(6.0);
 
-                // Winamp Playlist Editor
+                // Playlist Editor
                 egui::Frame::none()
                     .fill(LCD_BG)
                     .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
