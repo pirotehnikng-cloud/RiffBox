@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/riffbox-core",
+    "crates/riffbox-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/pirotehnikng-cloud/RiffBox"
+description = "Open-source Rust music streamer and recommendation player aggregating open metadata and multi-source audio backends."
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
