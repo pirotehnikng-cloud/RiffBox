@@ -63,9 +63,11 @@ impl AudioEngine {
                         if let Some(old) = sink.take() {
                             old.stop();
                         }
-                        let byte_len = bytes.len();
-                        let decoded = Decoder::new(Cursor::new(bytes.clone()))
-                            .or_else(|_| Decoder::new_mp3(Cursor::new(bytes)));
+                        let offset = id3v2_offset(&bytes);
+                        let trimmed = bytes[offset..].to_vec();
+                        let byte_len = trimmed.len();
+                        let decoded = Decoder::new(Cursor::new(trimmed.clone()))
+                            .or_else(|_| Decoder::new_mp3(Cursor::new(trimmed)));
                         match decoded {
                             Ok(source) => match Sink::try_new(&handle) {
                                 Ok(new_sink) => {
@@ -428,6 +430,20 @@ async fn download_audio(uri: &str, proxy_url: Option<&str>) -> Result<Vec<u8>, S
     }
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
     Ok(bytes.to_vec())
+}
+
+fn id3v2_offset(bytes: &[u8]) -> usize {
+    if bytes.len() >= 10 && bytes.starts_with(b"ID3") {
+        let size = ((bytes[6] as usize & 0x7f) << 21)
+            | ((bytes[7] as usize & 0x7f) << 14)
+            | ((bytes[8] as usize & 0x7f) << 7)
+            | (bytes[9] as usize & 0x7f);
+        let total = 10 + size;
+        if total < bytes.len() {
+            return total;
+        }
+    }
+    0
 }
 
 fn format_mm_ss(secs: u32) -> String {
@@ -888,5 +904,12 @@ mod tests {
         assert_eq!(format_mm_ss(0), "00:00");
         assert_eq!(format_mm_ss(65), "01:05");
         assert_eq!(format_mm_ss(506), "08:26");
+    }
+
+    #[test]
+    fn skips_empty_id3v2_header() {
+        let mut buf = vec![0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        buf.extend_from_slice(&[0xFF, 0xFB, 0x92, 0x64]);
+        assert_eq!(id3v2_offset(&buf), 10);
     }
 }

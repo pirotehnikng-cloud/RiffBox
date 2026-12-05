@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.3.3] - 2026-12-05
+
+### Fixed
+- Strip leading ID3v2 headers before MP3 decoding and route MP3 through `minimp3` instead of `symphonia-mp3` to fix `out of bounds` on Deezer streams
+
 ## [0.3.2] - 2026-12-05
 
 ### Fixed

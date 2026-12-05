@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/pirotehnikng-cloud/RiffBox"
@@ -19,7 +19,7 @@ async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 eframe = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "socks"] }
-rodio = { version = "0.20", features = ["minimp3", "symphonia-all"] }
+rodio = { version = "0.20", default-features = false, features = ["minimp3", "symphonia-aac", "symphonia-flac", "symphonia-isomp4", "symphonia-vorbis", "symphonia-wav"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
