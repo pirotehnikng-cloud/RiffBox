@@ -747,8 +747,7 @@ impl eframe::App for RiffBoxApp {
                                     }
                                 }
                             }
-                            if deck_btn(ui, "|>", self.play_state == PlayState::Playing).clicked()
-                            {
+                            if deck_btn(ui, "|>", self.play_state == PlayState::Playing).clicked() {
                                 if self.play_state == PlayState::Paused {
                                     self.audio.resume();
                                     self.play_state = PlayState::Playing;
@@ -762,8 +761,7 @@ impl eframe::App for RiffBoxApp {
                                 self.audio.pause();
                                 self.play_state = PlayState::Paused;
                             }
-                            if deck_btn(ui, "[]", self.play_state == PlayState::Stopped).clicked()
-                            {
+                            if deck_btn(ui, "[]", self.play_state == PlayState::Stopped).clicked() {
                                 self.audio.stop();
                                 self.play_state = PlayState::Stopped;
                                 self.elapsed_secs = 0.0;
@@ -813,8 +811,7 @@ impl eframe::App for RiffBoxApp {
                                     .color(LCD_DIM),
                             );
                             for preset in QualityPreset::all() {
-                                if deck_btn(ui, preset.label(), self.quality == *preset).clicked()
-                                {
+                                if deck_btn(ui, preset.label(), self.quality == *preset).clicked() {
                                     self.quality = *preset;
                                 }
                             }
