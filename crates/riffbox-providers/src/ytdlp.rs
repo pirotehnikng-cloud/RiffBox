@@ -104,7 +104,7 @@ impl AudioProvider for YtDlpProvider {
             .await
             .map_err(|e| {
                 RiffBoxError::Provider(format!(
-                    "failed to execute '{}' (is yt-dlp installed and in PATH?): {e}",
+                    "failed to execute '{}' (is yt-dlp in PATH?): {e}",
                     self.binary
                 ))
             })?;

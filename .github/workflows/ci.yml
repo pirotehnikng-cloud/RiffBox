@@ -31,13 +31,13 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact_name: riffbox-linux-x86_64
-            bin_name: riffbox-cli
+            bin_name: riffbox
           - os: windows-latest
-            artifact_name: riffbox-windows-x86_64
-            bin_name: riffbox-cli.exe
+            artifact_name: riffbox-windows-x86_64-portable
+            bin_name: riffbox.exe
           - os: macos-latest
             artifact_name: riffbox-macos-universal
-            bin_name: riffbox-cli
+            bin_name: riffbox
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

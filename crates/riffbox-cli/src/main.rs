@@ -3,7 +3,11 @@ use riffbox_core::{MetadataCatalog, ProviderChain, Recommender, Track};
 use riffbox_providers::{ListenBrainzRecommender, MusicBrainzCatalog, YtDlpProvider};
 
 #[derive(Parser)]
-#[command(name = "riffbox", version, about = "RiffBox modular music streamer CLI")]
+#[command(
+    name = "riffbox",
+    version,
+    about = "RiffBox modular music streamer CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
