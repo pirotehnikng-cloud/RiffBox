@@ -10,5 +10,10 @@ async fn main() {
         duration_secs: None,
     };
 
-    println!("RiffBox v{} initialized ({} - {})", env!("CARGO_PKG_VERSION"), sample.artist, sample.title);
+    println!(
+        "RiffBox v{} initialized ({} - {})",
+        env!("CARGO_PKG_VERSION"),
+        sample.artist,
+        sample.title
+    );
 }
