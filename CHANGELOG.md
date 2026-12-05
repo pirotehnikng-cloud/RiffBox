@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.4.2] - 2026-12-06
+
+### Fixed
+- Download `yt-dlp` audio tracks directly via `yt-dlp` into local cache (`file://`) instead of `reqwest::get` on `googlevideo.com` URLs to prevent `error decoding response body`
+
 ## [0.4.1] - 2026-12-05
 
 ### Added

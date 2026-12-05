@@ -161,6 +161,13 @@ struct YtDlpEntry {
     abr: Option<f64>,
 }
 
+struct SelectedCandidate {
+    page_url: String,
+    stream_url: String,
+    codec: Option<String>,
+    bitrate_kbps: Option<u32>,
+}
+
 fn is_noisy_title(title: &str) -> bool {
     let lower = title.to_lowercase();
     ["slowed", "sped up", "8d audio", "karaoke", "instrumental"]
@@ -177,25 +184,26 @@ fn format_selector(quality: QualityPreset) -> &'static str {
     }
 }
 
-fn select_best_candidate(lines: &str, target_duration: Option<u32>) -> Option<AudioStream> {
-    let mut fallback: Option<AudioStream> = None;
+fn pick_candidate(lines: &str, target_duration: Option<u32>) -> Option<SelectedCandidate> {
+    let mut fallback: Option<SelectedCandidate> = None;
 
     for line in lines.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(entry) = serde_json::from_str::<YtDlpEntry>(line) else {
             continue;
         };
 
-        let Some(uri) = entry.url.or(entry.webpage_url) else {
+        let Some(stream_url) = entry.url.clone().or_else(|| entry.webpage_url.clone()) else {
             continue;
         };
+        let page_url = entry.webpage_url.unwrap_or_else(|| stream_url.clone());
 
         if entry.title.as_deref().is_some_and(is_noisy_title) {
             continue;
         }
 
-        let stream = AudioStream {
-            provider: "yt-dlp".to_string(),
-            uri,
+        let candidate = SelectedCandidate {
+            page_url,
+            stream_url,
             codec: entry.acodec.filter(|c| c != "none"),
             bitrate_kbps: entry.abr.map(|v| v.round() as u32),
         };
@@ -203,17 +211,27 @@ fn select_best_candidate(lines: &str, target_duration: Option<u32>) -> Option<Au
         if let (Some(expected), Some(actual)) = (target_duration, entry.duration) {
             let diff = expected.abs_diff(actual.round() as u32);
             if diff <= DURATION_TOLERANCE_SECS {
-                return Some(stream);
+                return Some(candidate);
             }
             if fallback.is_none() {
-                fallback = Some(stream);
+                fallback = Some(candidate);
             }
         } else {
-            return Some(stream);
+            return Some(candidate);
         }
     }
 
     fallback
+}
+
+#[cfg(test)]
+fn select_best_candidate(lines: &str, target_duration: Option<u32>) -> Option<AudioStream> {
+    pick_candidate(lines, target_duration).map(|c| AudioStream {
+        provider: "yt-dlp".to_string(),
+        uri: c.stream_url,
+        codec: c.codec,
+        bitrate_kbps: c.bitrate_kbps,
+    })
 }
 
 #[async_trait]
@@ -269,7 +287,59 @@ impl AudioProvider for YtDlpProvider {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(select_best_candidate(&stdout, track.duration_secs))
+        let Some(candidate) = pick_candidate(&stdout, track.duration_secs) else {
+            return Ok(None);
+        };
+
+        let cache_dir = std::env::temp_dir().join("riffbox").join("cache");
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let out_template = cache_dir.join("%(id)s.%(ext)s");
+        let mut dl_args = vec![
+            "--no-playlist".to_string(),
+            "--format".to_string(),
+            fmt.to_string(),
+            "--output".to_string(),
+            out_template.to_string_lossy().into_owned(),
+            "--print".to_string(),
+            "after_move:filepath".to_string(),
+            "--quiet".to_string(),
+        ];
+        if let Some(proxy) = &self.proxy_url {
+            dl_args.push("--proxy".to_string());
+            dl_args.push(proxy.clone());
+        }
+        dl_args.push(candidate.page_url);
+
+        let mut dl_cmd = Command::new(&self.binary);
+        dl_cmd.args(&dl_args);
+        #[cfg(windows)]
+        {
+            dl_cmd.creation_flags(0x0800_0000);
+        }
+        let dl_output = dl_cmd.output().await.map_err(|e| {
+            RiffBoxError::Provider(format!("yt-dlp download failed to start: {e}"))
+        })?;
+        if !dl_output.status.success() {
+            let stderr = String::from_utf8_lossy(&dl_output.stderr);
+            return Err(RiffBoxError::Provider(format!(
+                "yt-dlp download exited with {}: {}",
+                dl_output.status,
+                stderr.trim()
+            )));
+        }
+
+        let dl_stdout = String::from_utf8_lossy(&dl_output.stdout);
+        let file_path = dl_stdout.lines().last().map(str::trim).unwrap_or("");
+        if file_path.is_empty() {
+            return Ok(None);
+        }
+
+        Ok(Some(AudioStream {
+            provider: "yt-dlp".to_string(),
+            uri: format!("file://{file_path}"),
+            codec: candidate.codec,
+            bitrate_kbps: candidate.bitrate_kbps,
+        }))
     }
 }
 
