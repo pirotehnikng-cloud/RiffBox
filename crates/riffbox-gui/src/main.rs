@@ -40,14 +40,20 @@ struct AudioEngine {
 }
 
 impl AudioEngine {
-    fn new() -> Self {
+    fn new(ui_tx: Sender<AppEvent>, ctx: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCmd>();
         let is_empty = Arc::new(AtomicBool::new(true));
         let empty_flag = Arc::clone(&is_empty);
 
         std::thread::spawn(move || {
-            let Ok((_stream, handle)) = OutputStream::try_default() else {
-                return;
+            let (_stream, handle) = match OutputStream::try_default() {
+                Ok(out) => out,
+                Err(err) => {
+                    let msg = format!("AUDIO DEVICE ERROR: {err}");
+                    let _ = ui_tx.send(AppEvent::AudioError(msg));
+                    ctx.request_repaint();
+                    return;
+                }
             };
             let mut sink: Option<Sink> = None;
 
@@ -57,12 +63,30 @@ impl AudioEngine {
                         if let Some(old) = sink.take() {
                             old.stop();
                         }
-                        if let Ok(source) = Decoder::new(Cursor::new(bytes)) {
-                            if let Ok(new_sink) = Sink::try_new(&handle) {
-                                new_sink.set_volume(vol);
-                                new_sink.append(source);
-                                empty_flag.store(false, Ordering::Relaxed);
-                                sink = Some(new_sink);
+                        let byte_len = bytes.len();
+                        match Decoder::new(Cursor::new(bytes)) {
+                            Ok(source) => match Sink::try_new(&handle) {
+                                Ok(new_sink) => {
+                                    new_sink.set_volume(vol);
+                                    new_sink.append(source);
+                                    new_sink.play();
+                                    empty_flag.store(false, Ordering::Relaxed);
+                                    sink = Some(new_sink);
+                                }
+                                Err(err) => {
+                                    empty_flag.store(true, Ordering::Relaxed);
+                                    let _ = ui_tx.send(AppEvent::AudioError(format!(
+                                        "AUDIO SINK ERROR: {err}"
+                                    )));
+                                    ctx.request_repaint();
+                                }
+                            },
+                            Err(err) => {
+                                empty_flag.store(true, Ordering::Relaxed);
+                                let _ = ui_tx.send(AppEvent::AudioError(format!(
+                                    "DECODE ERROR ({byte_len}B): {err}"
+                                )));
+                                ctx.request_repaint();
                             }
                         }
                     }
@@ -137,6 +161,7 @@ enum AppEvent {
         track: Track,
         result: Result<(AudioStream, Vec<u8>), String>,
     },
+    AudioError(String),
 }
 
 #[derive(PartialEq, Eq)]
@@ -184,7 +209,7 @@ impl RiffBoxApp {
 
         Self {
             rt,
-            audio: AudioEngine::new(),
+            audio: AudioEngine::new(tx.clone(), cc.egui_ctx.clone()),
             tx,
             rx,
             query: "Dire Straits".to_string(),
@@ -379,6 +404,10 @@ impl RiffBoxApp {
                         self.status_line = format!("PLAY FAILED: {err}");
                     }
                 },
+                AppEvent::AudioError(err) => {
+                    self.play_state = PlayState::Stopped;
+                    self.status_line = err;
+                }
             }
         }
     }

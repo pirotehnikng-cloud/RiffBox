@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.3.1] - 2026-12-05
+
+### Fixed
+- Enable full default `rodio` decoders alongside `symphonia-all` for reliable MP3/audio playback
+- Surface `AudioEngine` device/decoder errors directly in the Winamp LCD status line
+
 ## [0.3.0] - 2026-12-05
 
 ### Added
