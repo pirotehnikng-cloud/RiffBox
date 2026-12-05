@@ -253,11 +253,11 @@ impl AudioProvider for YtDlpProvider {
             cmd.creation_flags(0x0800_0000);
         }
         let output = cmd.output().await.map_err(|e| {
-                RiffBoxError::Provider(format!(
-                    "failed to execute '{}' (is yt-dlp in PATH?): {e}",
-                    self.binary
-                ))
-            })?;
+            RiffBoxError::Provider(format!(
+                "failed to execute '{}' (is yt-dlp in PATH?): {e}",
+                self.binary
+            ))
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
