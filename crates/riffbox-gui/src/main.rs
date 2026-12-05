@@ -64,7 +64,9 @@ impl AudioEngine {
                             old.stop();
                         }
                         let byte_len = bytes.len();
-                        match Decoder::new(Cursor::new(bytes)) {
+                        let decoded = Decoder::new(Cursor::new(bytes.clone()))
+                            .or_else(|_| Decoder::new_mp3(Cursor::new(bytes)));
+                        match decoded {
                             Ok(source) => match Sink::try_new(&handle) {
                                 Ok(new_sink) => {
                                     new_sink.set_volume(vol);

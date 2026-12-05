@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.3.2] - 2026-12-05
+
+### Fixed
+- Enable `minimp3` feature in `rodio` and fall back to `Decoder::new_mp3` when `symphonia` hits `out of bounds` on MP3 streams
+
 ## [0.3.1] - 2026-12-05
 
 ### Fixed
