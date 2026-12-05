@@ -73,11 +73,8 @@ impl TorrentProvider {
         };
 
         let mut tracks = Vec::new();
-        for (idx, file_info) in list.info.iter_file_infos().enumerate() {
-            let Ok(file_info) = file_info else {
-                continue;
-            };
-            let rel = file_info.relative_filename.to_string_lossy().into_owned();
+        for (idx, file_details) in list.info.iter_file_details().enumerate() {
+            let rel = file_details.filename.to_string();
             if !is_audio_file(&rel) {
                 continue;
             }
