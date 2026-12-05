@@ -176,7 +176,7 @@ impl RiffBoxApp {
             let mut source = "LISTENBRAINZ RADIO";
             let mut res = match ListenBrainzRecommender::with_proxy(proxy_opt) {
                 Ok(rec) => rec
-                    .recommend(&[seed.clone()], 15)
+                    .recommend(std::slice::from_ref(&seed), 15)
                     .await
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
