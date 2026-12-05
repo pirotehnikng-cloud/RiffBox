@@ -275,7 +275,7 @@ fn draw_spectrum(ui: &mut egui::Ui, playing: bool, time: f64) {
     let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, Rounding::same(2.0), LCD_BG);
-    painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0, BORDER_DARK));
+    painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, BORDER_DARK));
 
     let bars = 16;
     let bar_w = (rect.width() - 8.0) / bars as f32;
@@ -319,7 +319,7 @@ fn winamp_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     };
     let button = egui::Button::new(RichText::new(label).monospace().strong().color(text_color))
         .fill(fill)
-        .stroke(Stroke::new(1.0, BORDER_LIGHT))
+        .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
         .rounding(Rounding::same(2.0));
     ui.add(button)
 }
@@ -356,7 +356,7 @@ impl eframe::App for RiffBoxApp {
                 // Classic Winamp Title Bar
                 egui::Frame::none()
                     .fill(PANEL_BG)
-                    .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                    .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
                     .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -392,7 +392,7 @@ impl eframe::App for RiffBoxApp {
                 // Main Winamp LCD + Spectrum Deck
                 egui::Frame::none()
                     .fill(PANEL_BG)
-                    .stroke(Stroke::new(1.0, BORDER_DARK))
+                    .stroke(Stroke::new(1.0_f32, BORDER_DARK))
                     .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -400,7 +400,7 @@ impl eframe::App for RiffBoxApp {
                             ui.vertical(|ui| {
                                 egui::Frame::none()
                                     .fill(LCD_BG)
-                                    .stroke(Stroke::new(1.0, BORDER_DARK))
+                                    .stroke(Stroke::new(1.0_f32, BORDER_DARK))
                                     .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                                     .show(ui, |ui| {
                                         ui.label(
@@ -424,7 +424,7 @@ impl eframe::App for RiffBoxApp {
                             ui.vertical(|ui| {
                                 egui::Frame::none()
                                     .fill(LCD_BG)
-                                    .stroke(Stroke::new(1.0, BORDER_DARK))
+                                    .stroke(Stroke::new(1.0_f32, BORDER_DARK))
                                     .inner_margin(egui::Margin::same(6.0))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
@@ -469,7 +469,7 @@ impl eframe::App for RiffBoxApp {
                                     for tag in [kbps, codec, provider] {
                                         egui::Frame::none()
                                             .fill(LCD_BG)
-                                            .stroke(Stroke::new(1.0, BORDER_DARK))
+                                            .stroke(Stroke::new(1.0_f32, BORDER_DARK))
                                             .inner_margin(egui::Margin::symmetric(6.0, 2.0))
                                             .show(ui, |ui| {
                                                 ui.label(
@@ -568,7 +568,7 @@ impl eframe::App for RiffBoxApp {
                 // Search Bar
                 egui::Frame::none()
                     .fill(PANEL_BG)
-                    .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                    .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
                     .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -591,7 +591,7 @@ impl eframe::App for RiffBoxApp {
                 // Winamp Playlist Editor
                 egui::Frame::none()
                     .fill(LCD_BG)
-                    .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                    .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
                     .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
