@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use riffbox_core::{MetadataCatalog, ProviderChain, Recommender, Track};
 use riffbox_providers::{ListenBrainzRecommender, MusicBrainzCatalog, YtDlpProvider};
+use std::io::{self, BufRead, Write};
 
 #[derive(Parser)]
 #[command(
@@ -10,7 +11,7 @@ use riffbox_providers::{ListenBrainzRecommender, MusicBrainzCatalog, YtDlpProvid
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -68,14 +69,94 @@ fn print_tracks(tracks: &[Track]) {
 async fn main() {
     let cli = Cli::parse();
 
-    if let Err(err) = run(cli).await {
-        eprintln!("Error: {err}");
-        std::process::exit(1);
+    match cli.command {
+        Some(cmd) => {
+            if let Err(err) = run_command(cmd).await {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
+            }
+        }
+        None => {
+            run_interactive().await;
+        }
     }
 }
 
-async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    match cli.command {
+async fn run_interactive() {
+    println!("RiffBox v{} — Interactive Mode", env!("CARGO_PKG_VERSION"));
+    println!("Commands:");
+    println!("  search <query>       Search tracks on MusicBrainz");
+    println!("  recommend <artist>   Get ListenBrainz recommendations");
+    println!("  resolve <query>      Find audio stream URL (requires yt-dlp)");
+    println!("  exit                 Close RiffBox");
+    println!();
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+
+    loop {
+        print!("riffbox> ");
+        let _ = stdout.flush();
+
+        let mut line = String::new();
+        match stdin.lock().read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("Input error: {err}");
+                break;
+            }
+        }
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if matches!(trimmed, "exit" | "quit" | "q") {
+            break;
+        }
+        if trimmed == "help" {
+            println!("Commands: search <query> | recommend <artist> | resolve <query> | exit");
+            continue;
+        }
+
+        let (cmd_name, arg) = match trimmed.split_once(char::is_whitespace) {
+            Some((c, rest)) => (c, rest.trim()),
+            None => (trimmed, ""),
+        };
+
+        if arg.is_empty() {
+            println!("Please provide an argument, e.g.: {cmd_name} Dire Straits");
+            continue;
+        }
+
+        let cmd = match cmd_name {
+            "search" => Commands::Search {
+                query: arg.to_string(),
+                limit: 5,
+            },
+            "recommend" => Commands::Recommend {
+                artist: arg.to_string(),
+                limit: 10,
+            },
+            "resolve" => Commands::Resolve {
+                query: arg.to_string(),
+            },
+            _ => {
+                println!("Unknown command '{cmd_name}'. Try: search, recommend, resolve, exit");
+                continue;
+            }
+        };
+
+        if let Err(err) = run_command(cmd).await {
+            eprintln!("Error: {err}");
+        }
+        println!();
+    }
+}
+
+async fn run_command(cmd: Commands) -> Result<(), Box<dyn std::error::Error>> {
+    match cmd {
         Commands::Search { query, limit } => {
             let catalog = MusicBrainzCatalog::new()?;
             let tracks = catalog.search_tracks(&query, limit).await?;
