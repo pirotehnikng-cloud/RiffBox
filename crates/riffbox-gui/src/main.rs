@@ -3,10 +3,11 @@
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
 use reqwest::{Client, Proxy};
 use riffbox_core::{
-    AudioProvider, AudioStream, MetadataCatalog, ProviderChain, Recommender, Track,
+    AudioProvider, AudioStream, MetadataCatalog, ProviderChain, QualityPreset, Recommender, Track,
 };
 use riffbox_providers::{
-    DeezerProvider, ListenBrainzRecommender, MusicBrainzCatalog, YtDlpProvider,
+    download_ytdlp, is_ytdlp_available, DeezerProvider, ListenBrainzRecommender,
+    MusicBrainzCatalog, TorrentProvider, YtDlpProvider,
 };
 use rodio::{Decoder, OutputStream, Sink};
 use std::io::Cursor;
@@ -165,6 +166,7 @@ enum AppEvent {
         track: Track,
         result: Result<(AudioStream, Vec<u8>), String>,
     },
+    YtDlpInstalled(Result<String, String>),
     AudioError(String),
 }
 
@@ -190,6 +192,8 @@ struct RiffBoxApp {
     elapsed_secs: f32,
     last_tick: Instant,
     volume: u8,
+    quality: QualityPreset,
+    ytdlp_ready: bool,
     status_line: String,
     busy: bool,
 }
@@ -226,7 +230,9 @@ impl RiffBoxApp {
             elapsed_secs: 0.0,
             last_tick: Instant::now(),
             volume: 80,
-            status_line: "READY - SEARCH OR PRESS RADIO".to_string(),
+            quality: QualityPreset::Best,
+            ytdlp_ready: is_ytdlp_available(),
+            status_line: "READY - SEARCH, PASTE MAGNET, OR PRESS RADIO".to_string(),
             busy: false,
         }
     }
@@ -245,15 +251,22 @@ impl RiffBoxApp {
         self.rt.spawn(async move {
             let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
             let mut source = "MUSICBRAINZ";
-            let mut res = match MusicBrainzCatalog::with_proxy(proxy_opt) {
-                Ok(catalog) => catalog
-                    .search_tracks(&query, 15)
+            let mut res = if query.starts_with("magnet:") {
+                source = "TORRENT";
+                TorrentProvider::list_audio_tracks(&query)
                     .await
-                    .map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
+                    .map_err(|e| e.to_string())
+            } else {
+                match MusicBrainzCatalog::with_proxy(proxy_opt) {
+                    Ok(catalog) => catalog
+                        .search_tracks(&query, 15)
+                        .await
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                }
             };
 
-            if res.is_err() {
+            if !query.starts_with("magnet:") && res.is_err() {
                 if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
                     if let Ok(tracks) = deezer.search_tracks(&query, 15).await {
                         source = "DEEZER";
@@ -343,16 +356,19 @@ impl RiffBoxApp {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let proxy = self.proxy_url.clone();
+        let quality = self.quality;
 
         self.rt.spawn(async move {
             let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
-            let mut providers: Vec<Box<dyn AudioProvider>> =
-                vec![Box::new(YtDlpProvider::default())];
+            let mut providers: Vec<Box<dyn AudioProvider>> = vec![
+                Box::new(TorrentProvider),
+                Box::new(YtDlpProvider::with_proxy(proxy_opt)),
+            ];
             if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
                 providers.push(Box::new(deezer));
             }
             let chain = ProviderChain::new(providers);
-            let result = match chain.resolve(&track).await {
+            let result = match chain.resolve_with_quality(&track, quality).await {
                 Ok(stream) => download_audio(&stream.uri, proxy_opt)
                     .await
                     .map(|bytes| (stream, bytes)),
@@ -364,6 +380,27 @@ impl RiffBoxApp {
                 track,
                 result,
             });
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_download_ytdlp(&mut self, ctx: &egui::Context) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status_line = "DOWNLOADING YT-DLP FOR FULL TRACKS...".to_string();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let proxy = self.proxy_url.clone();
+
+        self.rt.spawn(async move {
+            let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
+            let res = download_ytdlp(proxy_opt)
+                .await
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::YtDlpInstalled(res));
             ctx.request_repaint();
         });
     }
@@ -408,6 +445,15 @@ impl RiffBoxApp {
                         self.status_line = format!("PLAY FAILED: {err}");
                     }
                 },
+                AppEvent::YtDlpInstalled(res) => match res {
+                    Ok(path) => {
+                        self.ytdlp_ready = true;
+                        self.status_line = format!("YT-DLP INSTALLED: {path}");
+                    }
+                    Err(err) => {
+                        self.status_line = format!("YT-DLP DOWNLOAD FAILED: {err}");
+                    }
+                },
                 AppEvent::AudioError(err) => {
                     self.play_state = PlayState::Stopped;
                     self.status_line = err;
@@ -418,6 +464,9 @@ impl RiffBoxApp {
 }
 
 async fn download_audio(uri: &str, proxy_url: Option<&str>) -> Result<Vec<u8>, String> {
+    if let Some(path) = uri.strip_prefix("file://") {
+        return std::fs::read(path).map_err(|e| e.to_string());
+    }
     let mut builder = Client::builder().timeout(Duration::from_secs(30));
     if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let proxy = Proxy::all(url).map_err(|e| e.to_string())?;
@@ -574,6 +623,33 @@ impl eframe::App for RiffBoxApp {
                                     ui.label(badge.font(FontId::new(11.0, FontFamily::Monospace)));
                                 },
                             );
+                        });
+
+                        ui.add_space(6.0);
+
+                        // Bitrate / Quality Selector + Full-Track yt-dlp installer
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("BITRATE")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            for preset in QualityPreset::all() {
+                                if winamp_btn(ui, preset.label(), self.quality == *preset).clicked()
+                                {
+                                    self.quality = *preset;
+                                }
+                            }
+                            if !self.ytdlp_ready {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if winamp_btn(ui, "GET YT-DLP", true).clicked() {
+                                            self.spawn_download_ytdlp(ctx);
+                                        }
+                                    },
+                                );
+                            }
                         });
                     });
 
@@ -753,6 +829,33 @@ impl eframe::App for RiffBoxApp {
                                 },
                             );
                         });
+
+                        ui.add_space(6.0);
+
+                        // Bitrate / Quality Selector + Full-Track yt-dlp installer
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("BITRATE")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            for preset in QualityPreset::all() {
+                                if winamp_btn(ui, preset.label(), self.quality == *preset).clicked()
+                                {
+                                    self.quality = *preset;
+                                }
+                            }
+                            if !self.ytdlp_ready {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if winamp_btn(ui, "GET YT-DLP", true).clicked() {
+                                            self.spawn_download_ytdlp(ctx);
+                                        }
+                                    },
+                                );
+                            }
+                        });
                     });
 
                 ui.add_space(8.0);
@@ -768,7 +871,7 @@ impl eframe::App for RiffBoxApp {
                                 egui::TextEdit::singleline(&mut self.query)
                                     .desired_width(ui.available_width() - 90.0)
                                     .font(FontId::new(13.0, FontFamily::Monospace))
-                                    .hint_text("Search artist or track..."),
+                                    .hint_text("Search artist/track or paste magnet:?xt=..."),
                             );
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

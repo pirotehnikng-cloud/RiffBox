@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.4.0] - 2026-12-05
+
+### Added
+- `QualityPreset` (`BEST`, `320k`, `192k`, `128k`) bitrate selector in `riffbox-core`, `YtDlpProvider`, and the Winamp GUI
+- `TorrentProvider` powered by `librqbit` for opening `magnet:` links and streaming individual FLAC/MP3/M4A/OGG/WAV files
+- One-click `GET YT-DLP` installer button in the Winamp GUI for full-length YouTube/SoundCloud tracks
+
 ## [0.3.3] - 2026-12-05
 
 ### Fixed

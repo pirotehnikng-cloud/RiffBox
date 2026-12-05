@@ -1,6 +1,9 @@
 use async_trait::async_trait;
-use riffbox_core::{AudioProvider, AudioStream, RiffBoxError, Track};
+use reqwest::{Client, Proxy};
+use riffbox_core::{AudioProvider, AudioStream, QualityPreset, RiffBoxError, Track};
 use serde::Deserialize;
+use std::path::PathBuf;
+use std::time::Duration;
 use tokio::process::Command;
 
 const DURATION_TOLERANCE_SECS: u32 = 12;
@@ -8,23 +11,12 @@ const DURATION_TOLERANCE_SECS: u32 = 12;
 /// Audio stream resolver backed by `yt-dlp` (supports YouTube, SoundCloud, Bandcamp, etc.).
 pub struct YtDlpProvider {
     binary: String,
+    proxy_url: Option<String>,
 }
 
 impl Default for YtDlpProvider {
     fn default() -> Self {
-        let exe_name = if cfg!(windows) {
-            "yt-dlp.exe"
-        } else {
-            "yt-dlp"
-        };
-        let local_bin = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|dir| dir.join(exe_name)))
-            .filter(|p| p.exists())
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "yt-dlp".to_string());
-
-        Self { binary: local_bin }
+        Self::with_proxy(None)
     }
 }
 
@@ -32,8 +24,96 @@ impl YtDlpProvider {
     pub fn new(binary: impl Into<String>) -> Self {
         Self {
             binary: binary.into(),
+            proxy_url: None,
         }
     }
+
+    pub fn with_proxy(proxy_url: Option<&str>) -> Self {
+        let local = ytdlp_install_path();
+        let binary = if local.exists() {
+            local.to_string_lossy().into_owned()
+        } else {
+            "yt-dlp".to_string()
+        };
+        Self {
+            binary,
+            proxy_url: proxy_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        }
+    }
+}
+
+pub fn ytdlp_install_path() -> PathBuf {
+    let exe_name = if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|dir| dir.join(exe_name)))
+        .unwrap_or_else(|| PathBuf::from(exe_name))
+}
+
+pub fn is_ytdlp_available() -> bool {
+    if ytdlp_install_path().exists() {
+        return true;
+    }
+    std::process::Command::new("yt-dlp")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+pub async fn download_ytdlp(proxy_url: Option<&str>) -> Result<PathBuf, RiffBoxError> {
+    let url = if cfg!(windows) {
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+    } else if cfg!(target_os = "macos") {
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
+    } else {
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+    };
+
+    let mut builder = Client::builder().timeout(Duration::from_secs(120));
+    if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = Proxy::all(proxy).map_err(|e| RiffBoxError::Provider(e.to_string()))?;
+        builder = builder.proxy(parsed);
+    }
+    let client = builder
+        .build()
+        .map_err(|e| RiffBoxError::Provider(e.to_string()))?;
+
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| RiffBoxError::Provider(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(RiffBoxError::Provider(format!(
+            "yt-dlp download HTTP {}",
+            resp.status()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| RiffBoxError::Provider(e.to_string()))?;
+
+    let target = ytdlp_install_path();
+    tokio::fs::write(&target, &bytes)
+        .await
+        .map_err(|e| RiffBoxError::Provider(e.to_string()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o755);
+        let _ = std::fs::set_permissions(&target, perms);
+    }
+
+    Ok(target)
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +131,21 @@ fn is_noisy_title(title: &str) -> bool {
     ["slowed", "sped up", "8d audio", "karaoke", "instrumental"]
         .iter()
         .any(|kw| lower.contains(kw))
+}
+
+fn format_selector(quality: QualityPreset) -> &'static str {
+    match quality {
+        QualityPreset::Best => "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+        QualityPreset::High320 => {
+            "bestaudio[abr<=320][ext=m4a]/bestaudio[abr<=320]/bestaudio"
+        }
+        QualityPreset::Medium192 => {
+            "bestaudio[abr<=192][ext=m4a]/bestaudio[abr<=192]/bestaudio"
+        }
+        QualityPreset::Low128 => {
+            "bestaudio[abr<=128][ext=m4a]/bestaudio[abr<=128]/bestaudio"
+        }
+    }
 }
 
 fn select_best_candidate(lines: &str, target_duration: Option<u32>) -> Option<AudioStream> {
@@ -99,17 +194,31 @@ impl AudioProvider for YtDlpProvider {
     }
 
     async fn resolve(&self, track: &Track) -> Result<Option<AudioStream>, RiffBoxError> {
+        self.resolve_with_quality(track, QualityPreset::Best).await
+    }
+
+    async fn resolve_with_quality(
+        &self,
+        track: &Track,
+        quality: QualityPreset,
+    ) -> Result<Option<AudioStream>, RiffBoxError> {
         let search_query = format!("ytsearch5:{} - {}", track.artist, track.title);
+        let fmt = format_selector(quality);
+        let mut args = vec![
+            "--dump-json".to_string(),
+            "--no-playlist".to_string(),
+            "--format".to_string(),
+            fmt.to_string(),
+            "--quiet".to_string(),
+        ];
+        if let Some(proxy) = &self.proxy_url {
+            args.push("--proxy".to_string());
+            args.push(proxy.clone());
+        }
+        args.push(search_query);
 
         let output = Command::new(&self.binary)
-            .args([
-                "--dump-json",
-                "--no-playlist",
-                "--format",
-                "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
-                "--quiet",
-                &search_query,
-            ])
+            .args(&args)
             .output()
             .await
             .map_err(|e| {

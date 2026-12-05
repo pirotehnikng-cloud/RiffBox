@@ -18,6 +18,36 @@ pub enum RiffBoxError {
     Recommendation(String),
 }
 
+/// Target audio quality / bitrate preference selected by the user.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum QualityPreset {
+    #[default]
+    Best,
+    High320,
+    Medium192,
+    Low128,
+}
+
+impl QualityPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Best => "BEST",
+            Self::High320 => "320k",
+            Self::Medium192 => "192k",
+            Self::Low128 => "128k",
+        }
+    }
+
+    pub fn all() -> &'static [QualityPreset] {
+        &[
+            QualityPreset::Best,
+            QualityPreset::High320,
+            QualityPreset::Medium192,
+            QualityPreset::Low128,
+        ]
+    }
+}
+
 /// Canonical track metadata normalized across catalog sources (MusicBrainz, Discogs, local tags).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Track {
@@ -49,6 +79,14 @@ pub trait MetadataCatalog: Send + Sync {
 pub trait AudioProvider: Send + Sync {
     fn name(&self) -> &'static str;
     async fn resolve(&self, track: &Track) -> Result<Option<AudioStream>, RiffBoxError>;
+
+    async fn resolve_with_quality(
+        &self,
+        track: &Track,
+        _quality: QualityPreset,
+    ) -> Result<Option<AudioStream>, RiffBoxError> {
+        self.resolve(track).await
+    }
 }
 
 /// Trait implemented by recommendation engines (ListenBrainz, Last.fm, local ML ranker).
@@ -69,10 +107,18 @@ impl ProviderChain {
     }
 
     pub async fn resolve(&self, track: &Track) -> Result<AudioStream, RiffBoxError> {
+        self.resolve_with_quality(track, QualityPreset::Best).await
+    }
+
+    pub async fn resolve_with_quality(
+        &self,
+        track: &Track,
+        quality: QualityPreset,
+    ) -> Result<AudioStream, RiffBoxError> {
         let mut last_err: Option<RiffBoxError> = None;
 
         for provider in &self.providers {
-            match provider.resolve(track).await {
+            match provider.resolve_with_quality(track, quality).await {
                 Ok(Some(stream)) => return Ok(stream),
                 Ok(None) => continue,
                 Err(err) => last_err = Some(err),
