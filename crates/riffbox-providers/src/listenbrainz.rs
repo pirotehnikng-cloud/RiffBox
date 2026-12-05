@@ -2,6 +2,8 @@ use async_trait::async_trait;
 use reqwest::Client;
 use riffbox_core::{Recommender, RiffBoxError, Track};
 use serde::Deserialize;
+use std::error::Error as StdError;
+use std::time::Duration;
 
 const USER_AGENT: &str = "RiffBox/0.1.0 (https://github.com/pirotehnikng-cloud/RiffBox)";
 const LB_RADIO_API: &str = "https://api.listenbrainz.org/1/explore/lb-radio";
@@ -16,6 +18,7 @@ impl ListenBrainzRecommender {
     pub fn new() -> Result<Self, RiffBoxError> {
         let client = Client::builder()
             .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| RiffBoxError::Recommendation(e.to_string()))?;
         Ok(Self {
@@ -87,6 +90,17 @@ fn parse_lb_radio(json: &str, limit: usize) -> Result<Vec<Track>, RiffBoxError> 
     Ok(tracks)
 }
 
+fn format_err_chain(err: &dyn StdError) -> String {
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        msg.push_str(": ");
+        msg.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    msg
+}
+
 #[async_trait]
 impl Recommender for ListenBrainzRecommender {
     fn name(&self) -> &'static str {
@@ -112,7 +126,7 @@ impl Recommender for ListenBrainzRecommender {
             .query(&[("prompt", prompt.as_str()), ("mode", self.mode.as_str())])
             .send()
             .await
-            .map_err(|e| RiffBoxError::Recommendation(e.to_string()))?;
+            .map_err(|e| RiffBoxError::Recommendation(format_err_chain(&e)))?;
 
         if !response.status().is_success() {
             return Err(RiffBoxError::Recommendation(format!(

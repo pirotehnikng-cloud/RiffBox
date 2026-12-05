@@ -2,6 +2,8 @@ use async_trait::async_trait;
 use reqwest::Client;
 use riffbox_core::{MetadataCatalog, RiffBoxError, Track};
 use serde::Deserialize;
+use std::error::Error as StdError;
+use std::time::Duration;
 
 const USER_AGENT: &str = "RiffBox/0.1.0 (https://github.com/pirotehnikng-cloud/RiffBox)";
 const MUSICBRAINZ_API: &str = "https://musicbrainz.org/ws/2/recording";
@@ -15,6 +17,7 @@ impl MusicBrainzCatalog {
     pub fn new() -> Result<Self, RiffBoxError> {
         let client = Client::builder()
             .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
         Ok(Self { client })
@@ -77,6 +80,17 @@ fn parse_recordings(json: &str) -> Result<Vec<Track>, RiffBoxError> {
     Ok(tracks)
 }
 
+fn format_err_chain(err: &dyn StdError) -> String {
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        msg.push_str(": ");
+        msg.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    msg
+}
+
 #[async_trait]
 impl MetadataCatalog for MusicBrainzCatalog {
     fn name(&self) -> &'static str {
@@ -91,7 +105,7 @@ impl MetadataCatalog for MusicBrainzCatalog {
             .query(&[("query", query), ("limit", &limit_str), ("fmt", "json")])
             .send()
             .await
-            .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+            .map_err(|e| RiffBoxError::Metadata(format_err_chain(&e)))?;
 
         if !response.status().is_success() {
             return Err(RiffBoxError::Metadata(format!(

@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.2.1] - 2026-12-05
+
+### Fixed
+- Use OS native root certificates (`rustls-tls-native-roots`) and 15s request timeouts in `MusicBrainzCatalog` and `ListenBrainzRecommender`
+- Surface full HTTP/TLS error cause chain in UI status readout
+
 ## [0.2.0] - 2026-12-05
 
 ### Added
