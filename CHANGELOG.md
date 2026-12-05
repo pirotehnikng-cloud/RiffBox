@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.2.0] - 2026-12-05
+
+### Added
+- `riffbox-gui`: Winamp-inspired desktop GUI (`eframe`/`egui`) with green LCD display, animated spectrum analyzer, transport controls, MusicBrainz search, ListenBrainz Radio recommendations, and `yt-dlp` stream resolution
+- Portable Windows `.exe` (`riffbox.exe`) with static CRT and `windows_subsystem = "windows"` (no console flash)
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

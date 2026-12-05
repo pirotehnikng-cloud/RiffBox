@@ -1,0 +1,695 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
+use riffbox_core::{AudioStream, MetadataCatalog, ProviderChain, Recommender, Track};
+use riffbox_providers::{ListenBrainzRecommender, MusicBrainzCatalog, YtDlpProvider};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
+use tokio::runtime::Runtime;
+
+const CHASSIS_BG: Color32 = Color32::from_rgb(33, 35, 44);
+const PANEL_BG: Color32 = Color32::from_rgb(20, 22, 28);
+const LCD_BG: Color32 = Color32::from_rgb(9, 17, 12);
+const LCD_GREEN: Color32 = Color32::from_rgb(0, 255, 102);
+const LCD_DIM: Color32 = Color32::from_rgb(56, 148, 86);
+const AMBER: Color32 = Color32::from_rgb(255, 176, 0);
+const RUST_ACCENT: Color32 = Color32::from_rgb(224, 90, 43);
+const BORDER_DARK: Color32 = Color32::from_rgb(12, 13, 18);
+const BORDER_LIGHT: Color32 = Color32::from_rgb(66, 70, 86);
+
+enum AppEvent {
+    TracksLoaded {
+        label: String,
+        tracks: Result<Vec<Track>, String>,
+    },
+    StreamResolved {
+        index: usize,
+        track: Track,
+        result: Result<AudioStream, String>,
+    },
+}
+
+#[derive(PartialEq, Eq)]
+enum PlayState {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+struct RiffBoxApp {
+    rt: Runtime,
+    tx: Sender<AppEvent>,
+    rx: Receiver<AppEvent>,
+    query: String,
+    playlist: Vec<Track>,
+    selected: Option<usize>,
+    current_index: Option<usize>,
+    current_stream: Option<AudioStream>,
+    play_state: PlayState,
+    elapsed_secs: f32,
+    last_tick: Instant,
+    volume: u8,
+    status_line: String,
+    busy: bool,
+    player_child: Option<Child>,
+}
+
+impl RiffBoxApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = CHASSIS_BG;
+        visuals.window_fill = CHASSIS_BG;
+        visuals.extreme_bg_color = LCD_BG;
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(44, 47, 58);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(58, 62, 76);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(72, 77, 94);
+        cc.egui_ctx.set_visuals(visuals);
+
+        let rt = Runtime::new().expect("failed to create tokio runtime");
+        let (tx, rx) = mpsc::channel();
+
+        Self {
+            rt,
+            tx,
+            rx,
+            query: "Dire Straits".to_string(),
+            playlist: Vec::new(),
+            selected: None,
+            current_index: None,
+            current_stream: None,
+            play_state: PlayState::Stopped,
+            elapsed_secs: 0.0,
+            last_tick: Instant::now(),
+            volume: 80,
+            status_line: "READY - SEARCH MUSICBRAINZ OR PRESS RADIO".to_string(),
+            busy: false,
+            player_child: None,
+        }
+    }
+
+    fn stop_child(&mut self) {
+        if let Some(mut child) = self.player_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn spawn_search(&mut self, ctx: &egui::Context) {
+        let query = self.query.trim().to_string();
+        if query.is_empty() || self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status_line = format!("SEARCHING MUSICBRAINZ: {}...", query.to_uppercase());
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.rt.spawn(async move {
+            let res = match MusicBrainzCatalog::new() {
+                Ok(catalog) => catalog
+                    .search_tracks(&query, 15)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(AppEvent::TracksLoaded {
+                label: format!("MUSICBRAINZ: {query}"),
+                tracks: res,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_radio(&mut self, ctx: &egui::Context) {
+        if self.busy {
+            return;
+        }
+        let seed_artist = self
+            .selected
+            .and_then(|idx| self.playlist.get(idx))
+            .map(|t| t.artist.clone())
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| self.query.trim().to_string());
+
+        if seed_artist.is_empty() {
+            self.status_line = "ENTER AN ARTIST OR SELECT A TRACK FOR RADIO".to_string();
+            return;
+        }
+
+        self.busy = true;
+        self.status_line = format!("TUNING LISTENBRAINZ RADIO: {}...", seed_artist.to_uppercase());
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.rt.spawn(async move {
+            let seed = Track {
+                mbid: None,
+                title: String::new(),
+                artist: seed_artist.clone(),
+                album: None,
+                duration_secs: None,
+            };
+            let res = match ListenBrainzRecommender::new() {
+                Ok(rec) => rec.recommend(&[seed], 15).await.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(AppEvent::TracksLoaded {
+                label: format!("RADIO: {seed_artist}"),
+                tracks: res,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn play_index(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(track) = self.playlist.get(index).cloned() else {
+            return;
+        };
+        self.stop_child();
+        self.selected = Some(index);
+        self.current_index = Some(index);
+        self.current_stream = None;
+        self.elapsed_secs = 0.0;
+        self.play_state = PlayState::Stopped;
+        self.busy = true;
+        self.status_line = format!("RESOLVING STREAM: {} - {}...", track.artist, track.title);
+
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.rt.spawn(async move {
+            let chain = ProviderChain::new(vec![Box::new(YtDlpProvider::default())]);
+            let result = chain.resolve(&track).await.map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::StreamResolved {
+                index,
+                track,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn try_launch_external_player(&mut self, uri: &str) -> bool {
+        let candidates = [
+            ("ffplay", vec!["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+            ("mpv", vec!["--no-video", "--really-quiet"]),
+        ];
+
+        for (bin, args) in candidates {
+            let mut cmd = Command::new(bin);
+            cmd.args(args)
+                .arg(uri)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Ok(child) = cmd.spawn() {
+                self.player_child = Some(child);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn process_events(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            self.busy = false;
+            match ev {
+                AppEvent::TracksLoaded { label, tracks } => match tracks {
+                    Ok(list) => {
+                        let count = list.len();
+                        self.playlist = list;
+                        self.selected = if count > 0 { Some(0) } else { None };
+                        self.status_line = format!("{label} ({count} TRACKS)");
+                    }
+                    Err(err) => {
+                        self.status_line = format!("ERROR: {err}");
+                    }
+                },
+                AppEvent::StreamResolved {
+                    index,
+                    track,
+                    result,
+                } => match result {
+                    Ok(stream) => {
+                        let played_externally = self.try_launch_external_player(&stream.uri);
+                        self.current_index = Some(index);
+                        self.play_state = PlayState::Playing;
+                        self.elapsed_secs = 0.0;
+                        self.last_tick = Instant::now();
+                        self.status_line = if played_externally {
+                            format!("PLAYING: {} - {}", track.artist, track.title)
+                        } else {
+                            format!(
+                                "STREAM READY (INSTALL FFPLAY/MPV FOR AUDIO): {} - {}",
+                                track.artist, track.title
+                            )
+                        };
+                        self.current_stream = Some(stream);
+                    }
+                    Err(err) => {
+                        self.play_state = PlayState::Stopped;
+                        self.status_line = format!("RESOLVE FAILED: {err}");
+                    }
+                },
+            }
+        }
+    }
+}
+
+impl Drop for RiffBoxApp {
+    fn drop(&mut self) {
+        self.stop_child();
+    }
+}
+
+fn format_mm_ss(secs: u32) -> String {
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+fn draw_spectrum(ui: &mut egui::Ui, playing: bool, time: f64) {
+    let desired = Vec2::new(132.0, 34.0);
+    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, Rounding::same(2.0), LCD_BG);
+    painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0, BORDER_DARK));
+
+    let bars = 16;
+    let bar_w = (rect.width() - 8.0) / bars as f32;
+    for i in 0..bars {
+        let level = if playing {
+            let phase = time * 7.5 + i as f64 * 0.55;
+            ((phase.sin() * 0.5 + 0.5) * 0.7 + ((phase * 1.9).cos() * 0.5 + 0.5) * 0.3) as f32
+        } else {
+            0.08
+        };
+        let h = (rect.height() - 6.0) * level.clamp(0.06, 1.0);
+        let x0 = rect.left() + 4.0 + i as f32 * bar_w;
+        let x1 = x0 + bar_w - 2.0;
+        let y1 = rect.bottom() - 3.0;
+        let y0 = y1 - h;
+        let color = if level > 0.8 {
+            RUST_ACCENT
+        } else if level > 0.55 {
+            AMBER
+        } else {
+            LCD_GREEN
+        };
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)),
+            Rounding::ZERO,
+            color,
+        );
+    }
+}
+
+fn winamp_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let fill = if active {
+        Color32::from_rgb(66, 72, 90)
+    } else {
+        Color32::from_rgb(45, 48, 60)
+    };
+    let text_color = if active { AMBER } else { Color32::from_gray(230) };
+    let button = egui::Button::new(RichText::new(label).monospace().strong().color(text_color))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, BORDER_LIGHT))
+        .rounding(Rounding::same(2.0));
+    ui.add(button)
+}
+
+impl eframe::App for RiffBoxApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.process_events();
+
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32();
+        self.last_tick = now;
+
+        if self.play_state == PlayState::Playing {
+            self.elapsed_secs += dt;
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+
+        let current_track = self.current_index.and_then(|i| self.playlist.get(i)).cloned();
+        let total_secs = current_track
+            .as_ref()
+            .and_then(|t| t.duration_secs)
+            .unwrap_or(0);
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(CHASSIS_BG)
+                    .inner_margin(egui::Margin::same(10.0)),
+            )
+            .show(ctx, |ui| {
+                // Classic Winamp Title Bar
+                egui::Frame::none()
+                    .fill(PANEL_BG)
+                    .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("RIFFBOX")
+                                    .font(FontId::new(13.0, FontFamily::Monospace))
+                                    .strong()
+                                    .color(RUST_ACCENT),
+                            );
+                            ui.label(
+                                RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(Color32::GRAY),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let badge = if self.busy {
+                                        RichText::new("● BUSY").color(AMBER)
+                                    } else if self.play_state == PlayState::Playing {
+                                        RichText::new("▶ STREAM").color(LCD_GREEN)
+                                    } else {
+                                        RichText::new("■ READY").color(LCD_DIM)
+                                    };
+                                    ui.label(badge.font(FontId::new(11.0, FontFamily::Monospace)));
+                                },
+                            );
+                        });
+                    });
+
+                ui.add_space(6.0);
+
+                // Main Winamp LCD + Spectrum Deck
+                egui::Frame::none()
+                    .fill(PANEL_BG)
+                    .stroke(Stroke::new(1.0, BORDER_DARK))
+                    .inner_margin(egui::Margin::same(8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            // Left: Time + Spectrum
+                            ui.vertical(|ui| {
+                                egui::Frame::none()
+                                    .fill(LCD_BG)
+                                    .stroke(Stroke::new(1.0, BORDER_DARK))
+                                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format_mm_ss(self.elapsed_secs as u32))
+                                                .font(FontId::new(26.0, FontFamily::Monospace))
+                                                .strong()
+                                                .color(LCD_GREEN),
+                                        );
+                                    });
+                                ui.add_space(4.0);
+                                draw_spectrum(
+                                    ui,
+                                    self.play_state == PlayState::Playing,
+                                    ctx.input(|i| i.time),
+                                );
+                            });
+
+                            ui.add_space(6.0);
+
+                            // Right: Track Marquee + Codec/Bitrate Badges
+                            ui.vertical(|ui| {
+                                egui::Frame::none()
+                                    .fill(LCD_BG)
+                                    .stroke(Stroke::new(1.0, BORDER_DARK))
+                                    .inner_margin(egui::Margin::same(6.0))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        let headline = match &current_track {
+                                            Some(t) => format!("{} — {}", t.artist, t.title),
+                                            None => "RIFFBOX AUDIO DECK".to_string(),
+                                        };
+                                        ui.label(
+                                            RichText::new(headline)
+                                                .font(FontId::new(13.0, FontFamily::Monospace))
+                                                .strong()
+                                                .color(LCD_GREEN),
+                                        );
+                                        ui.label(
+                                            RichText::new(&self.status_line)
+                                                .font(FontId::new(10.5, FontFamily::Monospace))
+                                                .color(LCD_DIM),
+                                        );
+                                    });
+
+                                ui.add_space(6.0);
+
+                                ui.horizontal(|ui| {
+                                    let (kbps, codec, provider) = match &self.current_stream {
+                                        Some(s) => (
+                                            s.bitrate_kbps
+                                                .map(|b| format!("{b} kbps"))
+                                                .unwrap_or_else(|| "--- kbps".to_string()),
+                                            s.codec
+                                                .clone()
+                                                .unwrap_or_else(|| "---".to_string())
+                                                .to_uppercase(),
+                                            s.provider.to_uppercase(),
+                                        ),
+                                        None => (
+                                            "--- kbps".to_string(),
+                                            "---".to_string(),
+                                            "IDLE".to_string(),
+                                        ),
+                                    };
+
+                                    for tag in [kbps, codec, provider] {
+                                        egui::Frame::none()
+                                            .fill(LCD_BG)
+                                            .stroke(Stroke::new(1.0, BORDER_DARK))
+                                            .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(tag)
+                                                        .font(FontId::new(
+                                                            11.0,
+                                                            FontFamily::Monospace,
+                                                        ))
+                                                        .color(AMBER),
+                                                );
+                                            });
+                                    }
+                                });
+                            });
+                        });
+
+                        ui.add_space(6.0);
+
+                        // Progress bar
+                        let progress = if total_secs > 0 {
+                            (self.elapsed_secs / total_secs as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(progress)
+                                .desired_height(8.0)
+                                .fill(LCD_GREEN),
+                        );
+
+                        ui.add_space(8.0);
+
+                        // Transport Controls + Volume
+                        ui.horizontal(|ui| {
+                            if winamp_btn(ui, "|<", false).clicked() {
+                                if let Some(idx) = self.current_index.or(self.selected) {
+                                    if idx > 0 {
+                                        self.play_index(idx - 1, ctx);
+                                    }
+                                }
+                            }
+                            if winamp_btn(ui, "|>", self.play_state == PlayState::Playing)
+                                .clicked()
+                            {
+                                if self.play_state == PlayState::Paused {
+                                    self.play_state = PlayState::Playing;
+                                } else if let Some(idx) = self.selected.or(self.current_index) {
+                                    self.play_index(idx, ctx);
+                                }
+                            }
+                            if winamp_btn(ui, "||", self.play_state == PlayState::Paused)
+                                .clicked()
+                                && self.play_state == PlayState::Playing
+                            {
+                                self.play_state = PlayState::Paused;
+                            }
+                            if winamp_btn(ui, "[]", self.play_state == PlayState::Stopped)
+                                .clicked()
+                            {
+                                self.stop_child();
+                                self.play_state = PlayState::Stopped;
+                                self.elapsed_secs = 0.0;
+                                self.status_line = "STOPPED".to_string();
+                            }
+                            if winamp_btn(ui, ">|", false).clicked() {
+                                if let Some(idx) = self.current_index.or(self.selected) {
+                                    if idx + 1 < self.playlist.len() {
+                                        self.play_index(idx + 1, ctx);
+                                    }
+                                }
+                            }
+
+                            ui.separator();
+
+                            if winamp_btn(ui, "RADIO", false).clicked() {
+                                self.spawn_radio(ctx);
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Slider::new(&mut self.volume, 0..=100)
+                                            .show_value(false)
+                                            .trailing_fill(true),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("VOL {}%", self.volume))
+                                            .font(FontId::new(11.0, FontFamily::Monospace))
+                                            .color(Color32::LIGHT_GRAY),
+                                    );
+                                },
+                            );
+                        });
+                    });
+
+                ui.add_space(8.0);
+
+                // Search Bar
+                egui::Frame::none()
+                    .fill(PANEL_BG)
+                    .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.query)
+                                    .desired_width(ui.available_width() - 90.0)
+                                    .font(FontId::new(13.0, FontFamily::Monospace))
+                                    .hint_text("Search artist or track..."),
+                            );
+                            let enter =
+                                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if enter || winamp_btn(ui, "SEARCH", self.busy).clicked() {
+                                self.spawn_search(ctx);
+                            }
+                        });
+                    });
+
+                ui.add_space(6.0);
+
+                // Winamp Playlist Editor
+                egui::Frame::none()
+                    .fill(LCD_BG)
+                    .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("PLAYLIST / DISCOVERY")
+                                    .font(FontId::new(11.5, FontFamily::Monospace))
+                                    .strong()
+                                    .color(AMBER),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{} TRACKS", self.playlist.len()))
+                                            .font(FontId::new(11.0, FontFamily::Monospace))
+                                            .color(LCD_DIM),
+                                    );
+                                },
+                            );
+                        });
+                        ui.separator();
+
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if self.playlist.is_empty() {
+                                    ui.label(
+                                        RichText::new(
+                                            "Enter a query and press SEARCH, or press RADIO.",
+                                        )
+                                        .font(FontId::new(12.0, FontFamily::Monospace))
+                                        .color(LCD_DIM),
+                                    );
+                                    return;
+                                }
+
+                                let mut clicked_play: Option<usize> = None;
+                                for (idx, track) in self.playlist.iter().enumerate() {
+                                    let is_selected = self.selected == Some(idx);
+                                    let is_current = self.current_index == Some(idx);
+                                    let dur = track
+                                        .duration_secs
+                                        .map(format_mm_ss)
+                                        .unwrap_or_else(|| "--:--".to_string());
+                                    let row_text = format!(
+                                        "{:02}. {} - {}  [{}]",
+                                        idx + 1,
+                                        track.artist,
+                                        track.title,
+                                        dur
+                                    );
+                                    let color = if is_current {
+                                        Color32::WHITE
+                                    } else if is_selected {
+                                        AMBER
+                                    } else {
+                                        LCD_GREEN
+                                    };
+                                    let label = egui::SelectableLabel::new(
+                                        is_selected,
+                                        RichText::new(row_text)
+                                            .font(FontId::new(12.0, FontFamily::Monospace))
+                                            .color(color),
+                                    );
+                                    let resp = ui.add(label);
+                                    if resp.clicked() {
+                                        self.selected = Some(idx);
+                                    }
+                                    if resp.double_clicked() {
+                                        clicked_play = Some(idx);
+                                    }
+                                }
+
+                                if let Some(idx) = clicked_play {
+                                    self.play_index(idx, ctx);
+                                }
+                            });
+                    });
+            });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([520.0, 620.0])
+            .with_min_inner_size([460.0, 500.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "RiffBox",
+        options,
+        Box::new(|cc| Ok(Box::new(RiffBoxApp::new(cc)))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_seconds_as_mm_ss() {
+        assert_eq!(format_mm_ss(0), "00:00");
+        assert_eq!(format_mm_ss(65), "01:05");
+        assert_eq!(format_mm_ss(506), "08:26");
+    }
+}

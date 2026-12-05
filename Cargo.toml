@@ -4,10 +4,11 @@ members = [
     "crates/riffbox-core",
     "crates/riffbox-providers",
     "crates/riffbox-cli",
+    "crates/riffbox-gui",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/pirotehnikng-cloud/RiffBox"
@@ -16,6 +17,7 @@ description = "Open-source Rust music streamer and recommendation player aggrega
 [workspace.dependencies]
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
+eframe = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
