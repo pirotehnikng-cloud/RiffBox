@@ -317,7 +317,8 @@ impl RiffBoxApp {
 
         self.rt.spawn(async move {
             let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
-            let mut providers: Vec<Box<dyn AudioProvider>> = vec![Box::new(YtDlpProvider::default())];
+            let mut providers: Vec<Box<dyn AudioProvider>> =
+                vec![Box::new(YtDlpProvider::default())];
             if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
                 providers.push(Box::new(deezer));
             }
