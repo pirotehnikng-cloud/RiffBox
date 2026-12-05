@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.4.1] - 2026-12-05
+
+### Added
+- Embedded `yt-dlp` binary directly inside release builds via `embed-ytdlp` feature so `riffbox.exe` works out-of-the-box as a single portable file
+- Silent background `yt-dlp.exe` execution on Windows (`CREATE_NO_WINDOW`)
+
 ## [0.4.0] - 2026-12-05
 
 ### Added

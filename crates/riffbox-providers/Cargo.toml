@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+embed-ytdlp = []
+
 [dependencies]
 async-trait.workspace = true
 librqbit.workspace = true

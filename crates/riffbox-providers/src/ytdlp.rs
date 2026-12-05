@@ -8,6 +8,13 @@ use tokio::process::Command;
 
 const DURATION_TOLERANCE_SECS: u32 = 12;
 
+#[cfg(all(feature = "embed-ytdlp", target_os = "windows"))]
+const EMBEDDED_YTDLP: Option<&[u8]> = Some(include_bytes!("../embedded/yt-dlp.exe"));
+#[cfg(all(feature = "embed-ytdlp", not(target_os = "windows")))]
+const EMBEDDED_YTDLP: Option<&[u8]> = Some(include_bytes!("../embedded/yt-dlp"));
+#[cfg(not(feature = "embed-ytdlp"))]
+const EMBEDDED_YTDLP: Option<&[u8]> = None;
+
 /// Audio stream resolver backed by `yt-dlp` (supports YouTube, SoundCloud, Bandcamp, etc.).
 pub struct YtDlpProvider {
     binary: String,
@@ -32,6 +39,8 @@ impl YtDlpProvider {
         let local = ytdlp_install_path();
         let binary = if local.exists() {
             local.to_string_lossy().into_owned()
+        } else if let Some(embedded_path) = ensure_embedded_ytdlp() {
+            embedded_path.to_string_lossy().into_owned()
         } else {
             "yt-dlp".to_string()
         };
@@ -43,6 +52,32 @@ impl YtDlpProvider {
                 .map(str::to_string),
         }
     }
+}
+
+fn ensure_embedded_ytdlp() -> Option<PathBuf> {
+    let bytes = EMBEDDED_YTDLP?;
+    let exe_name = if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    };
+    let dir = std::env::temp_dir().join("riffbox");
+    let _ = std::fs::create_dir_all(&dir);
+    let target = dir.join(exe_name);
+
+    let needs_write = std::fs::metadata(&target)
+        .map(|m| m.len() != bytes.len() as u64)
+        .unwrap_or(true);
+    if needs_write {
+        std::fs::write(&target, bytes).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    Some(target)
 }
 
 pub fn ytdlp_install_path() -> PathBuf {
@@ -58,7 +93,7 @@ pub fn ytdlp_install_path() -> PathBuf {
 }
 
 pub fn is_ytdlp_available() -> bool {
-    if ytdlp_install_path().exists() {
+    if cfg!(feature = "embed-ytdlp") || ytdlp_install_path().exists() {
         return true;
     }
     std::process::Command::new("yt-dlp")
@@ -211,11 +246,13 @@ impl AudioProvider for YtDlpProvider {
         }
         args.push(search_query);
 
-        let output = Command::new(&self.binary)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| {
+        let mut cmd = Command::new(&self.binary);
+        cmd.args(&args);
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x0800_0000);
+        }
+        let output = cmd.output().await.map_err(|e| {
                 RiffBoxError::Provider(format!(
                     "failed to execute '{}' (is yt-dlp in PATH?): {e}",
                     self.binary

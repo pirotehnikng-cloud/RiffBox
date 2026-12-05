@@ -1,4 +1,5 @@
 /target/
+/crates/riffbox-providers/embedded/
 **/*.rs.bk
 *.pdb
 *.db
