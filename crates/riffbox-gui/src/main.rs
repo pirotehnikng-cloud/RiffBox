@@ -1,13 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
-use riffbox_core::{AudioStream, MetadataCatalog, ProviderChain, Recommender, Track};
+use reqwest::{Client, Proxy};
+use riffbox_core::{
+    AudioProvider, AudioStream, MetadataCatalog, ProviderChain, Recommender, Track,
+};
 use riffbox_providers::{
     DeezerProvider, ListenBrainzRecommender, MusicBrainzCatalog, YtDlpProvider,
 };
-use std::process::{Child, Command, Stdio};
+use rodio::{Decoder, OutputStream, Sink};
+use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 const CHASSIS_BG: Color32 = Color32::from_rgb(33, 35, 44);
@@ -20,15 +26,116 @@ const RUST_ACCENT: Color32 = Color32::from_rgb(224, 90, 43);
 const BORDER_DARK: Color32 = Color32::from_rgb(12, 13, 18);
 const BORDER_LIGHT: Color32 = Color32::from_rgb(66, 70, 86);
 
+enum AudioCmd {
+    Play(Vec<u8>, f32),
+    Pause,
+    Resume,
+    Stop,
+    SetVolume(f32),
+}
+
+struct AudioEngine {
+    tx: Sender<AudioCmd>,
+    is_empty: Arc<AtomicBool>,
+}
+
+impl AudioEngine {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel::<AudioCmd>();
+        let is_empty = Arc::new(AtomicBool::new(true));
+        let empty_flag = Arc::clone(&is_empty);
+
+        std::thread::spawn(move || {
+            let Ok((_stream, handle)) = OutputStream::try_default() else {
+                return;
+            };
+            let mut sink: Option<Sink> = None;
+
+            loop {
+                match rx.recv_timeout(Duration::from_millis(120)) {
+                    Ok(AudioCmd::Play(bytes, vol)) => {
+                        if let Some(old) = sink.take() {
+                            old.stop();
+                        }
+                        if let Ok(source) = Decoder::new(Cursor::new(bytes)) {
+                            if let Ok(new_sink) = Sink::try_new(&handle) {
+                                new_sink.set_volume(vol);
+                                new_sink.append(source);
+                                empty_flag.store(false, Ordering::Relaxed);
+                                sink = Some(new_sink);
+                            }
+                        }
+                    }
+                    Ok(AudioCmd::Pause) => {
+                        if let Some(s) = &sink {
+                            s.pause();
+                        }
+                    }
+                    Ok(AudioCmd::Resume) => {
+                        if let Some(s) = &sink {
+                            s.play();
+                        }
+                    }
+                    Ok(AudioCmd::Stop) => {
+                        if let Some(old) = sink.take() {
+                            old.stop();
+                        }
+                        empty_flag.store(true, Ordering::Relaxed);
+                    }
+                    Ok(AudioCmd::SetVolume(vol)) => {
+                        if let Some(s) = &sink {
+                            s.set_volume(vol);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(s) = &sink {
+                            empty_flag.store(s.empty(), Ordering::Relaxed);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+
+        Self { tx, is_empty }
+    }
+
+    fn play(&self, bytes: Vec<u8>, volume: f32) {
+        self.is_empty.store(false, Ordering::Relaxed);
+        let _ = self.tx.send(AudioCmd::Play(bytes, volume));
+    }
+
+    fn pause(&self) {
+        let _ = self.tx.send(AudioCmd::Pause);
+    }
+
+    fn resume(&self) {
+        let _ = self.tx.send(AudioCmd::Resume);
+    }
+
+    fn stop(&self) {
+        self.is_empty.store(true, Ordering::Relaxed);
+        let _ = self.tx.send(AudioCmd::Stop);
+    }
+
+    fn set_volume(&self, volume: f32) {
+        let _ = self.tx.send(AudioCmd::SetVolume(volume));
+    }
+
+    fn is_finished(&self) -> bool {
+        self.is_empty.load(Ordering::Relaxed)
+    }
+}
+
 enum AppEvent {
     TracksLoaded {
         label: String,
         tracks: Result<Vec<Track>, String>,
     },
-    StreamResolved {
+    AudioReady {
         index: usize,
         track: Track,
-        result: Result<AudioStream, String>,
+        result: Result<(AudioStream, Vec<u8>), String>,
     },
 }
 
@@ -41,6 +148,7 @@ enum PlayState {
 
 struct RiffBoxApp {
     rt: Runtime,
+    audio: AudioEngine,
     tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
     query: String,
@@ -55,7 +163,6 @@ struct RiffBoxApp {
     volume: u8,
     status_line: String,
     busy: bool,
-    player_child: Option<Child>,
 }
 
 impl RiffBoxApp {
@@ -71,13 +178,13 @@ impl RiffBoxApp {
 
         let rt = Runtime::new().expect("failed to create tokio runtime");
         let (tx, rx) = mpsc::channel();
-
         let default_proxy = std::env::var("HTTPS_PROXY")
             .or_else(|_| std::env::var("HTTP_PROXY"))
             .unwrap_or_default();
 
         Self {
             rt,
+            audio: AudioEngine::new(),
             tx,
             rx,
             query: "Dire Straits".to_string(),
@@ -90,16 +197,8 @@ impl RiffBoxApp {
             elapsed_secs: 0.0,
             last_tick: Instant::now(),
             volume: 80,
-            status_line: "READY - SEARCH MUSICBRAINZ OR PRESS RADIO".to_string(),
+            status_line: "READY - SEARCH OR PRESS RADIO".to_string(),
             busy: false,
-            player_child: None,
-        }
-    }
-
-    fn stop_child(&mut self) {
-        if let Some(mut child) = self.player_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
         }
     }
 
@@ -203,49 +302,40 @@ impl RiffBoxApp {
         let Some(track) = self.playlist.get(index).cloned() else {
             return;
         };
-        self.stop_child();
+        self.audio.stop();
         self.selected = Some(index);
         self.current_index = Some(index);
         self.current_stream = None;
         self.elapsed_secs = 0.0;
         self.play_state = PlayState::Stopped;
         self.busy = true;
-        self.status_line = format!("RESOLVING STREAM: {} - {}...", track.artist, track.title);
+        self.status_line = format!("LOADING AUDIO: {} - {}...", track.artist, track.title);
 
         let tx = self.tx.clone();
         let ctx = ctx.clone();
+        let proxy = self.proxy_url.clone();
 
         self.rt.spawn(async move {
-            let chain = ProviderChain::new(vec![Box::new(YtDlpProvider::default())]);
-            let result = chain.resolve(&track).await.map_err(|e| e.to_string());
-            let _ = tx.send(AppEvent::StreamResolved {
+            let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
+            let mut providers: Vec<Box<dyn AudioProvider>> = vec![Box::new(YtDlpProvider::default())];
+            if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
+                providers.push(Box::new(deezer));
+            }
+            let chain = ProviderChain::new(providers);
+            let result = match chain.resolve(&track).await {
+                Ok(stream) => download_audio(&stream.uri, proxy_opt)
+                    .await
+                    .map(|bytes| (stream, bytes)),
+                Err(e) => Err(e.to_string()),
+            };
+
+            let _ = tx.send(AppEvent::AudioReady {
                 index,
                 track,
                 result,
             });
             ctx.request_repaint();
         });
-    }
-
-    fn try_launch_external_player(&mut self, uri: &str) -> bool {
-        let candidates = [
-            ("ffplay", vec!["-nodisp", "-autoexit", "-loglevel", "quiet"]),
-            ("mpv", vec!["--no-video", "--really-quiet"]),
-        ];
-
-        for (bin, args) in candidates {
-            let mut cmd = Command::new(bin);
-            cmd.args(args)
-                .arg(uri)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Ok(child) = cmd.spawn() {
-                self.player_child = Some(child);
-                return true;
-            }
-        }
-        false
     }
 
     fn process_events(&mut self) {
@@ -263,30 +353,29 @@ impl RiffBoxApp {
                         self.status_line = format!("ERROR: {err}");
                     }
                 },
-                AppEvent::StreamResolved {
+                AppEvent::AudioReady {
                     index,
                     track,
                     result,
                 } => match result {
-                    Ok(stream) => {
-                        let played_externally = self.try_launch_external_player(&stream.uri);
+                    Ok((stream, bytes)) => {
+                        let vol = self.volume as f32 / 100.0;
+                        self.audio.play(bytes, vol);
                         self.current_index = Some(index);
                         self.play_state = PlayState::Playing;
                         self.elapsed_secs = 0.0;
                         self.last_tick = Instant::now();
-                        self.status_line = if played_externally {
-                            format!("PLAYING: {} - {}", track.artist, track.title)
-                        } else {
-                            format!(
-                                "STREAM READY (INSTALL FFPLAY/MPV FOR AUDIO): {} - {}",
-                                track.artist, track.title
-                            )
-                        };
+                        self.status_line = format!(
+                            "PLAYING [{}]: {} - {}",
+                            stream.provider.to_uppercase(),
+                            track.artist,
+                            track.title
+                        );
                         self.current_stream = Some(stream);
                     }
                     Err(err) => {
                         self.play_state = PlayState::Stopped;
-                        self.status_line = format!("RESOLVE FAILED: {err}");
+                        self.status_line = format!("PLAY FAILED: {err}");
                     }
                 },
             }
@@ -294,10 +383,19 @@ impl RiffBoxApp {
     }
 }
 
-impl Drop for RiffBoxApp {
-    fn drop(&mut self) {
-        self.stop_child();
+async fn download_audio(uri: &str, proxy_url: Option<&str>) -> Result<Vec<u8>, String> {
+    let mut builder = Client::builder().timeout(Duration::from_secs(30));
+    if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let proxy = Proxy::all(url).map_err(|e| e.to_string())?;
+        builder = builder.proxy(proxy);
     }
+    let client = builder.build().map_err(|e| e.to_string())?;
+    let resp = client.get(uri).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("audio stream HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    Ok(bytes.to_vec())
 }
 
 fn format_mm_ss(secs: u32) -> String {
@@ -368,7 +466,17 @@ impl eframe::App for RiffBoxApp {
 
         if self.play_state == PlayState::Playing {
             self.elapsed_secs += dt;
-            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            if self.elapsed_secs > 1.0 && !self.busy && self.audio.is_finished() {
+                if let Some(idx) = self.current_index {
+                    if idx + 1 < self.playlist.len() {
+                        self.play_index(idx + 1, ctx);
+                    } else {
+                        self.play_state = PlayState::Stopped;
+                        self.status_line = "PLAYLIST FINISHED".to_string();
+                    }
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(80));
         }
 
         let current_track = self
@@ -411,7 +519,7 @@ impl eframe::App for RiffBoxApp {
                                     let badge = if self.busy {
                                         RichText::new("● BUSY").color(AMBER)
                                     } else if self.play_state == PlayState::Playing {
-                                        RichText::new("▶ STREAM").color(LCD_GREEN)
+                                        RichText::new("▶ PLAYING").color(LCD_GREEN)
                                     } else {
                                         RichText::new("■ READY").color(LCD_DIM)
                                     };
@@ -430,7 +538,6 @@ impl eframe::App for RiffBoxApp {
                     .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            // Left: Time + Spectrum
                             ui.vertical(|ui| {
                                 egui::Frame::none()
                                     .fill(LCD_BG)
@@ -454,7 +561,6 @@ impl eframe::App for RiffBoxApp {
 
                             ui.add_space(6.0);
 
-                            // Right: Track Marquee + Codec/Bitrate Badges
                             ui.vertical(|ui| {
                                 egui::Frame::none()
                                     .fill(LCD_BG)
@@ -522,7 +628,6 @@ impl eframe::App for RiffBoxApp {
 
                         ui.add_space(6.0);
 
-                        // Progress bar
                         let progress = if total_secs > 0 {
                             (self.elapsed_secs / total_secs as f32).clamp(0.0, 1.0)
                         } else {
@@ -548,6 +653,7 @@ impl eframe::App for RiffBoxApp {
                             if winamp_btn(ui, "|>", self.play_state == PlayState::Playing).clicked()
                             {
                                 if self.play_state == PlayState::Paused {
+                                    self.audio.resume();
                                     self.play_state = PlayState::Playing;
                                 } else if let Some(idx) = self.selected.or(self.current_index) {
                                     self.play_index(idx, ctx);
@@ -556,11 +662,12 @@ impl eframe::App for RiffBoxApp {
                             if winamp_btn(ui, "||", self.play_state == PlayState::Paused).clicked()
                                 && self.play_state == PlayState::Playing
                             {
+                                self.audio.pause();
                                 self.play_state = PlayState::Paused;
                             }
                             if winamp_btn(ui, "[]", self.play_state == PlayState::Stopped).clicked()
                             {
-                                self.stop_child();
+                                self.audio.stop();
                                 self.play_state = PlayState::Stopped;
                                 self.elapsed_secs = 0.0;
                                 self.status_line = "STOPPED".to_string();
@@ -582,11 +689,14 @@ impl eframe::App for RiffBoxApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.add(
+                                    let vol_resp = ui.add(
                                         egui::Slider::new(&mut self.volume, 0..=100)
                                             .show_value(false)
                                             .trailing_fill(true),
                                     );
+                                    if vol_resp.changed() {
+                                        self.audio.set_volume(self.volume as f32 / 100.0);
+                                    }
                                     ui.label(
                                         RichText::new(format!("VOL {}%", self.volume))
                                             .font(FontId::new(11.0, FontFamily::Monospace))
@@ -599,7 +709,7 @@ impl eframe::App for RiffBoxApp {
 
                 ui.add_space(8.0);
 
-                // Search Bar
+                // Search Bar + Proxy
                 egui::Frame::none()
                     .fill(PANEL_BG)
                     .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))

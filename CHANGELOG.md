@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.3.0] - 2026-12-05
+
+### Added
+- Native in-process Rust audio playback (`rodio` + `symphonia-all`) in `riffbox-gui` with real volume control, pause/resume, stop, and auto-advance
+- `DeezerProvider` `AudioProvider` fallback so tracks play out-of-the-box without external `yt-dlp` or `ffplay`
+- Automatic local `yt-dlp.exe` detection next to `riffbox.exe` for full-length tracks
+
 ## [0.2.2] - 2026-12-05
 
 ### Added

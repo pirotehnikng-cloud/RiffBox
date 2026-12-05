@@ -12,9 +12,19 @@ pub struct YtDlpProvider {
 
 impl Default for YtDlpProvider {
     fn default() -> Self {
-        Self {
-            binary: "yt-dlp".to_string(),
-        }
+        let exe_name = if cfg!(windows) {
+            "yt-dlp.exe"
+        } else {
+            "yt-dlp"
+        };
+        let local_bin = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|dir| dir.join(exe_name)))
+            .filter(|p| p.exists())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "yt-dlp".to_string());
+
+        Self { binary: local_bin }
     }
 }
 
@@ -96,7 +106,7 @@ impl AudioProvider for YtDlpProvider {
                 "--dump-json",
                 "--no-playlist",
                 "--format",
-                "bestaudio/best",
+                "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
                 "--quiet",
                 &search_query,
             ])

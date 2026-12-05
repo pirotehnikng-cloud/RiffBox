@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use reqwest::{Client, Proxy};
-use riffbox_core::{MetadataCatalog, Recommender, RiffBoxError, Track};
+use riffbox_core::{AudioProvider, AudioStream, MetadataCatalog, Recommender, RiffBoxError, Track};
 use serde::Deserialize;
 use std::error::Error as StdError;
 use std::time::Duration;
@@ -37,6 +37,7 @@ struct DeezerTrack {
     id: u64,
     title: String,
     duration: Option<u32>,
+    preview: Option<String>,
     artist: DeezerArtist,
     album: Option<DeezerAlbum>,
 }
@@ -164,6 +165,49 @@ impl Recommender for DeezerProvider {
             .await
             .map_err(|e| RiffBoxError::Recommendation(e.to_string()))?;
         parse_tracks(&radio_body, limit)
+    }
+}
+
+#[async_trait]
+impl AudioProvider for DeezerProvider {
+    fn name(&self) -> &'static str {
+        "deezer-preview"
+    }
+
+    async fn resolve(&self, track: &Track) -> Result<Option<AudioStream>, RiffBoxError> {
+        let query = format!("{} {}", track.artist, track.title);
+        let response = self
+            .client
+            .get(format!("{DEEZER_API}/search"))
+            .query(&[("q", query.as_str()), ("limit", "3")])
+            .send()
+            .await
+            .map_err(|e| RiffBoxError::Provider(format_err_chain(&e)))?;
+
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+
+        let body = response
+            .text()
+            .await
+            .map_err(|e| RiffBoxError::Provider(e.to_string()))?;
+        let parsed: DeezerTrackList =
+            serde_json::from_str(&body).map_err(|e| RiffBoxError::Provider(e.to_string()))?;
+
+        let stream = parsed
+            .data
+            .into_iter()
+            .filter_map(|t| t.preview)
+            .find(|url| !url.trim().is_empty())
+            .map(|uri| AudioStream {
+                provider: "deezer-preview".to_string(),
+                uri,
+                codec: Some("mp3".to_string()),
+                bitrate_kbps: Some(128),
+            });
+
+        Ok(stream)
     }
 }
 

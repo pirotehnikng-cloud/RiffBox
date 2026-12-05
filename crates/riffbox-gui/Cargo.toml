@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 eframe.workspace = true
+reqwest.workspace = true
 riffbox-core = { path = "../riffbox-core" }
 riffbox-providers = { path = "../riffbox-providers" }
+rodio.workspace = true
 tokio.workspace = true
