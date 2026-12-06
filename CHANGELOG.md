@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Radio Browser live stations
 
+## [0.9.9] - 2026-12-06
+
+### Fixed
+- Isolate torrent downloads per `(torrent_hash, file_idx)` directory and reject empty/stub files (< 1 KiB) so `librqbit` never serves stale or 0-byte audio buffers
+- Filter out video releases (`.mkv`, `WEB-DLRip`, `1080p`, etc.) and prioritize music releases (`FLAC`/`MP3`/`320` and matching artist titles) in Bitsearch results
+- Parse real artist, album, and track title from torrent file paths instead of labeling every track `Torrent`
+- Add 45s timeout to torrent file downloads
+
 ## [0.9.8] - 2026-12-06
 
 ### Fixed

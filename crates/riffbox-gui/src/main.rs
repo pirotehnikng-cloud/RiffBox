@@ -899,6 +899,11 @@ impl RiffBoxApp {
                 } => {
                     self.busy = false;
                     match result {
+                        Ok((stream, bytes)) if bytes.len() < 256 => {
+                            let _ = stream;
+                            self.play_state = PlayState::Stopped;
+                            self.status_line = "PLAY FAILED: empty audio buffer".to_string();
+                        }
                         Ok((stream, bytes)) => {
                             trim_audio_cache(25);
                             let vol = (self.settings.volume as f32 / 100.0).powi(2);

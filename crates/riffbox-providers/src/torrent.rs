@@ -112,17 +112,13 @@ impl TorrentProvider {
             if !is_audio_file(&rel) {
                 continue;
             }
-            let title = Path::new(&rel)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&rel)
-                .to_string();
+            let (artist, title, album) = parse_torrent_track_meta(&rel);
 
             tracks.push(Track {
                 mbid: Some(encode_torrent_mbid(idx, source)),
                 title,
-                artist: "Torrent".to_string(),
-                album: Some(rel),
+                artist,
+                album,
                 duration_secs: None,
             });
         }
@@ -369,7 +365,54 @@ async fn search_bitsearch(client: &Client, query: &str) -> Result<Vec<TorznabIte
         .text()
         .await
         .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
-    parse_bitsearch_json(&text)
+    let mut items = parse_bitsearch_json(&text)?;
+    let q_lower = query.trim().to_lowercase();
+    items.sort_by_key(|item| {
+        std::cmp::Reverse((music_relevance_score(&item.title, &q_lower), item.seeders))
+    });
+    Ok(items)
+}
+
+fn looks_like_video_release(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    [
+        ".mkv",
+        ".avi",
+        ".mp4",
+        "web-dl",
+        "webrip",
+        "bdrip",
+        "dvdrip",
+        "hdtv",
+        "1080p",
+        "720p",
+        "2160p",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn music_relevance_score(title: &str, query_lower: &str) -> u8 {
+    let lower = title.to_lowercase();
+    let mut score: u8 = 0;
+    if !query_lower.is_empty() && lower.starts_with(query_lower) {
+        score += 4;
+    } else if !query_lower.is_empty() && lower.contains(&format!("{query_lower} -")) {
+        score += 3;
+    }
+    if ["flac", "mp3", "320", "lossless", "alac", "ape", "wav"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        score += 2;
+    }
+    if ["аудиокнига", "читает", "audiobook"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        score = score.saturating_sub(2);
+    }
+    score
 }
 
 fn parse_bitsearch_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
@@ -380,7 +423,7 @@ fn parse_bitsearch_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
         .into_iter()
         .filter_map(|e| {
             let hash = e.infohash.trim();
-            if hash.is_empty() {
+            if hash.is_empty() || looks_like_video_release(&e.title) {
                 return None;
             }
             Some(TorznabItem {
@@ -510,6 +553,61 @@ fn extract_enclosure_url(block: &str) -> Option<String> {
     Some(slice[start..start + end].replace("&amp;", "&"))
 }
 
+fn parse_torrent_track_meta(rel: &str) -> (String, String, Option<String>) {
+    let path = Path::new(rel);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(rel)
+        .trim();
+    let dirs: Vec<&str> = path
+        .parent()
+        .into_iter()
+        .flat_map(|p| p.components())
+        .filter_map(|c| c.as_os_str().to_str())
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+
+    if let Some((left, right)) = stem.split_once(" - ") {
+        let left_clean = left.trim();
+        let right_clean = right.trim();
+        let is_track_num = !left_clean.is_empty()
+            && left_clean.len() <= 4
+            && left_clean.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if !is_track_num && !right_clean.is_empty() {
+            let album = dirs.last().map(|s| (*s).to_string());
+            return (left_clean.to_string(), right_clean.to_string(), album);
+        }
+        if is_track_num && !right_clean.is_empty() {
+            let artist = dirs
+                .first()
+                .map(|s| (*s).to_string())
+                .unwrap_or_else(|| "Torrent".to_string());
+            let album = dirs.last().map(|s| (*s).to_string());
+            return (artist, right_clean.to_string(), album);
+        }
+    }
+
+    let artist = dirs
+        .first()
+        .map(|s| (*s).to_string())
+        .unwrap_or_else(|| "Torrent".to_string());
+    let album = dirs
+        .last()
+        .filter(|s| **s != artist)
+        .map(|s| (*s).to_string());
+    (artist, stem.to_string(), album)
+}
+
+fn fnv1a_64(input: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in input.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 fn find_first_audio_file(dir: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
@@ -518,7 +616,9 @@ fn find_first_audio_file(dir: &Path) -> Option<PathBuf> {
             if let Some(found) = find_first_audio_file(&path) {
                 return Some(found);
             }
-        } else if path.to_str().is_some_and(is_audio_file) {
+        } else if path.to_str().is_some_and(is_audio_file)
+            && std::fs::metadata(&path).map(|m| m.len() > 1024).unwrap_or(false)
+        {
             return Some(path);
         }
     }
@@ -546,7 +646,7 @@ impl AudioProvider for TorrentProvider {
 
         let session = get_session().await?;
         let base_dir = self.download_dir.clone().unwrap_or_else(torrent_root_dir);
-        let out_dir = base_dir.join(format!("file_{file_idx}"));
+        let out_dir = base_dir.join(format!("t_{:016x}_{file_idx}", fnv1a_64(source)));
         let _ = std::fs::create_dir_all(&out_dir);
 
         let opts = AddTorrentOptions {
@@ -575,9 +675,9 @@ impl AudioProvider for TorrentProvider {
             ));
         };
 
-        handle
-            .wait_until_completed()
+        tokio::time::timeout(Duration::from_secs(45), handle.wait_until_completed())
             .await
+            .map_err(|_| RiffBoxError::Provider("torrent download timed out".to_string()))?
             .map_err(|e| RiffBoxError::Provider(format!("torrent download failed: {e}")))?;
 
         let file_path = find_first_audio_file(&out_dir).ok_or_else(|| {
@@ -654,12 +754,18 @@ mod tests {
 
         let bitsearch = r#"{
             "results": [
-                {"title": "Аквариум FLAC", "infohash": "4EB0AE26", "seeders": 43}
+                {"title": "Алиса в стране чудес.mkv", "infohash": "11111111", "seeders": 99},
+                {"title": "Алиса - Дудка (2022) FLAC", "infohash": "4EB0AE26", "seeders": 43}
             ]
         }"#;
         let b_items = parse_bitsearch_json(bitsearch).unwrap();
         assert_eq!(b_items.len(), 1);
         assert_eq!(b_items[0].seeders, 43);
         assert!(b_items[0].link.starts_with("magnet:?xt=urn:btih:4EB0AE26"));
+
+        let (artist, title, album) = parse_torrent_track_meta("Алиса/1987 - БлокАда/04 - Воздух.mp3");
+        assert_eq!(artist, "Алиса");
+        assert_eq!(title, "Воздух");
+        assert_eq!(album.as_deref(), Some("1987 - БлокАда"));
     }
 }
