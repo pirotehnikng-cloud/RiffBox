@@ -14,9 +14,9 @@ use riffbox_providers::{
     download_ytdlp, is_ytdlp_available, DeezerProvider, ListenBrainzRecommender,
     MusicBrainzCatalog, TorrentProvider, YtDlpProvider,
 };
-use settings::{clear_audio_cache, AppSettings};
 #[cfg(not(windows))]
 use rodio::{Decoder, OutputStream, Sink};
+use settings::{clear_audio_cache, AppSettings};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(windows))]
 use std::io::Cursor;
@@ -530,8 +530,8 @@ impl RiffBoxApp {
             let settings = self.settings.clone();
 
             self.rt.spawn(async move {
-                let proxy_opt = (!settings.proxy_url.trim().is_empty())
-                    .then_some(settings.proxy_url.as_str());
+                let proxy_opt =
+                    (!settings.proxy_url.trim().is_empty()).then_some(settings.proxy_url.as_str());
                 let chain = ProviderChain::new(build_providers(&settings, proxy_opt));
                 let result = match chain.resolve_with_quality(&track, settings.quality).await {
                     Ok(stream) => download_audio(&stream.uri, proxy_opt)
@@ -779,10 +779,7 @@ impl RiffBoxApp {
     }
 }
 
-fn build_providers(
-    settings: &AppSettings,
-    proxy_opt: Option<&str>,
-) -> Vec<Box<dyn AudioProvider>> {
+fn build_providers(settings: &AppSettings, proxy_opt: Option<&str>) -> Vec<Box<dyn AudioProvider>> {
     let mut providers: Vec<Box<dyn AudioProvider>> = Vec::new();
     if settings.enable_torrent {
         providers.push(Box::new(TorrentProvider));
