@@ -88,10 +88,7 @@ fn pick_best_audio_file(files: &[ArchiveFile], quality: QualityPreset) -> Option
     };
 
     for ext in order {
-        if let Some(file) = files
-            .iter()
-            .find(|f| f.name.to_lowercase().ends_with(ext))
-        {
+        if let Some(file) = files.iter().find(|f| f.name.to_lowercase().ends_with(ext)) {
             let codec = ext.trim_start_matches('.');
             return Some((&file.name, codec));
         }
@@ -165,7 +162,9 @@ impl AudioProvider for ArchiveProvider {
             let Some(first) = hits.into_iter().next() else {
                 return Ok(None);
             };
-            let Some(id) = first.mbid.and_then(|s| s.strip_prefix("archive:").map(str::to_string))
+            let Some(id) = first
+                .mbid
+                .and_then(|s| s.strip_prefix("archive:").map(str::to_string))
             else {
                 return Ok(None);
             };
