@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod mf_decode;
+
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
 use reqwest::{Client, Proxy};
 use riffbox_core::{
@@ -9,6 +12,8 @@ use riffbox_providers::{
     download_ytdlp, is_ytdlp_available, DeezerProvider, ListenBrainzRecommender,
     MusicBrainzCatalog, TorrentProvider, YtDlpProvider,
 };
+#[cfg(windows)]
+use rodio::buffer::SamplesBuffer;
 use rodio::{Decoder, OutputStream, Sink};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +72,44 @@ impl AudioEngine {
                         let offset = id3v2_offset(&bytes);
                         let trimmed = bytes[offset..].to_vec();
                         let byte_len = trimmed.len();
+
+                        #[cfg(windows)]
+                        let mf_pcm = if trimmed.starts_with(b"\x00\x00\x00")
+                            && trimmed.get(4..8) == Some(b"ftyp")
+                        {
+                            Some(mf_decode::decode_bytes_to_pcm(&trimmed, "m4a"))
+                        } else {
+                            None
+                        };
+
+                        #[cfg(windows)]
+                        if let Some(Ok((channels, rate, pcm))) = mf_pcm {
+                            match Sink::try_new(&handle) {
+                                Ok(new_sink) => {
+                                    new_sink.set_volume(vol);
+                                    new_sink.append(SamplesBuffer::new(channels, rate, pcm));
+                                    new_sink.play();
+                                    empty_flag.store(false, Ordering::Relaxed);
+                                    sink = Some(new_sink);
+                                }
+                                Err(err) => {
+                                    empty_flag.store(true, Ordering::Relaxed);
+                                    let _ = ui_tx.send(AppEvent::AudioError(format!(
+                                        "AUDIO SINK ERROR: {err}"
+                                    )));
+                                    ctx.request_repaint();
+                                }
+                            }
+                            continue;
+                        } else if let Some(Err(mf_err)) = mf_pcm {
+                            empty_flag.store(true, Ordering::Relaxed);
+                            let _ = ui_tx.send(AppEvent::AudioError(format!(
+                                "MF DECODE ERROR ({byte_len}B): {mf_err}"
+                            )));
+                            ctx.request_repaint();
+                            continue;
+                        }
+
                         let decoded = Decoder::new(Cursor::new(trimmed.clone()))
                             .or_else(|_| Decoder::new_mp3(Cursor::new(trimmed)));
                         match decoded {
@@ -426,7 +469,7 @@ impl RiffBoxApp {
                     result,
                 } => match result {
                     Ok((stream, bytes)) => {
-                        let vol = self.volume as f32 / 100.0;
+                        let vol = (self.volume as f32 / 100.0).powi(2);
                         self.audio.play(bytes, vol);
                         self.current_index = Some(index);
                         self.play_state = PlayState::Playing;
@@ -790,7 +833,8 @@ impl eframe::App for RiffBoxApp {
                                             .trailing_fill(true),
                                     );
                                     if vol_resp.changed() {
-                                        self.audio.set_volume(self.volume as f32 / 100.0);
+                                        let vol = (self.volume as f32 / 100.0).powi(2);
+                                        self.audio.set_volume(vol);
                                     }
                                     ui.label(
                                         RichText::new(format!("VOL {}%", self.volume))

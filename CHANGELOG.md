@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.4.3] - 2026-12-06
+
+### Fixed
+- Decode DASH `.m4a` (`ftypdash` AAC) streams on Windows using native Windows Media Foundation (`IMFSourceReader`) into PCM `SamplesBuffer` instead of `symphonia-isomp4`
+- Use perceptual quadratic volume curve so low slider percentages are audible
+
 ## [0.4.2] - 2026-12-06
 
 ### Fixed
