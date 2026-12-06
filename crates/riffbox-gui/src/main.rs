@@ -736,6 +736,14 @@ impl RiffBoxApp {
             .with_resizable(true);
 
         ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = CHASSIS_BG;
+            visuals.window_fill = CHASSIS_BG;
+            visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_gray(230));
+            visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+            visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, AMBER);
+            ctx.set_visuals(visuals);
+
             if ctx.input(|i| i.viewport().close_requested()) {
                 close_now = true;
             }
@@ -757,55 +765,64 @@ impl RiffBoxApp {
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_musicbrainz,
-                                "MusicBrainz / ListenBrainz (каталог и радио)",
+                                RichText::new("MusicBrainz / ListenBrainz (каталог и радио)")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_deezer,
-                                "Deezer (поиск, радио и резервное превью)",
+                                RichText::new("Deezer (поиск, радио и резервное превью)")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_ytdlp,
-                                "YouTube через yt-dlp (полные треки)",
+                                RichText::new("YouTube через yt-dlp (полные треки)")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_soundcloud,
-                                "SoundCloud через yt-dlp (инди, ремиксы, MP3)",
+                                RichText::new("SoundCloud через yt-dlp (инди, ремиксы, MP3)")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_audius,
-                                "Audius (320 kbps MP3, поиск 'audius:запрос')",
+                                RichText::new("Audius (320 kbps MP3, поиск 'audius:запрос')")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_bandcamp,
-                                "Bandcamp (инди/рок, поиск 'bandcamp:запрос')",
+                                RichText::new("Bandcamp (инди/рок, поиск 'bandcamp:запрос')")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_archive,
-                                "Internet Archive / archive.org (концерты, FLAC/MP3)",
+                                RichText::new("Internet Archive / archive.org (концерты, FLAC/MP3)")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_local,
-                                "Локальная папка с музыкой (FLAC / MP3 / M4A)",
+                                RichText::new("Локальная папка с музыкой (FLAC / MP3 / M4A)")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_torrent,
-                                "BitTorrent / librqbit (magnet-ссылки, FLAC / 320k)",
+                                RichText::new("BitTorrent / librqbit (magnet-ссылки, FLAC / 320k)")
+                                    .color(Color32::from_gray(235)),
                             )
                             .changed();
 

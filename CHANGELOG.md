@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.9.1] - 2026-12-06
+
+### Fixed
+- High-contrast bright text (`Color32::from_gray(235)`) and dark visuals in the separate **Settings** OS window so all labels are crisp and readable
+
 ## [0.9.0] - 2026-12-06
 
 ### Added
