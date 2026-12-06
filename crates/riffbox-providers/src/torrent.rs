@@ -194,7 +194,7 @@ fn parse_torznab_xml(xml: &str) -> Vec<TorznabItem> {
         rest = &after[end + 7..];
     }
 
-    items.sort_by(|a, b| b.seeders.cmp(&a.seeders));
+    items.sort_by_key(|a| std::cmp::Reverse(a.seeders));
     items
 }
 
