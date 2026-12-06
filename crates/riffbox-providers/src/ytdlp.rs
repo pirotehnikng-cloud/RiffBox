@@ -163,7 +163,6 @@ struct YtDlpEntry {
 
 struct SelectedCandidate {
     page_url: String,
-    stream_url: String,
     codec: Option<String>,
     bitrate_kbps: Option<u32>,
 }
@@ -192,10 +191,9 @@ fn pick_candidate(lines: &str, target_duration: Option<u32>) -> Option<SelectedC
             continue;
         };
 
-        let Some(stream_url) = entry.url.clone().or_else(|| entry.webpage_url.clone()) else {
+        let Some(page_url) = entry.webpage_url.or(entry.url) else {
             continue;
         };
-        let page_url = entry.webpage_url.unwrap_or_else(|| stream_url.clone());
 
         if entry.title.as_deref().is_some_and(is_noisy_title) {
             continue;
@@ -203,7 +201,6 @@ fn pick_candidate(lines: &str, target_duration: Option<u32>) -> Option<SelectedC
 
         let candidate = SelectedCandidate {
             page_url,
-            stream_url,
             codec: entry.acodec.filter(|c| c != "none"),
             bitrate_kbps: entry.abr.map(|v| v.round() as u32),
         };
@@ -228,7 +225,7 @@ fn pick_candidate(lines: &str, target_duration: Option<u32>) -> Option<SelectedC
 fn select_best_candidate(lines: &str, target_duration: Option<u32>) -> Option<AudioStream> {
     pick_candidate(lines, target_duration).map(|c| AudioStream {
         provider: "yt-dlp".to_string(),
-        uri: c.stream_url,
+        uri: c.page_url,
         codec: c.codec,
         bitrate_kbps: c.bitrate_kbps,
     })
