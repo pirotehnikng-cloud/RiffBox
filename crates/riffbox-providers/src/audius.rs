@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use reqwest::{Client, Proxy};
-use riffbox_core::{AudioProvider, AudioStream, MetadataCatalog, QualityPreset, RiffBoxError, Track};
+use riffbox_core::{
+    AudioProvider, AudioStream, MetadataCatalog, QualityPreset, RiffBoxError, Track,
+};
 use serde::Deserialize;
 use std::time::Duration;
 

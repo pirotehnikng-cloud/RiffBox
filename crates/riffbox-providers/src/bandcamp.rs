@@ -1,7 +1,9 @@
 use crate::ytdlp::YtDlpProvider;
 use async_trait::async_trait;
 use reqwest::{Client, Proxy};
-use riffbox_core::{AudioProvider, AudioStream, MetadataCatalog, QualityPreset, RiffBoxError, Track};
+use riffbox_core::{
+    AudioProvider, AudioStream, MetadataCatalog, QualityPreset, RiffBoxError, Track,
+};
 use std::time::Duration;
 
 const BANDCAMP_SEARCH_URL: &str = "https://bandcamp.com/search";
@@ -33,7 +35,11 @@ impl BandcampProvider {
         })
     }
 
-    async fn find_track_urls(&self, query: &str, limit: usize) -> Result<Vec<String>, RiffBoxError> {
+    async fn find_track_urls(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, RiffBoxError> {
         let resp = self
             .client
             .get(BANDCAMP_SEARCH_URL)
@@ -87,11 +93,7 @@ fn title_from_bandcamp_url(url: &str) -> (String, String) {
         .and_then(|s| s.split(".bandcamp.com").next())
         .unwrap_or("Bandcamp")
         .replace('-', " ");
-    let title = url
-        .rsplit('/')
-        .next()
-        .unwrap_or("Track")
-        .replace('-', " ");
+    let title = url.rsplit('/').next().unwrap_or("Track").replace('-', " ");
     (artist, title)
 }
 

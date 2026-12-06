@@ -3,7 +3,9 @@ use lofty::file::AudioFile;
 use lofty::prelude::TaggedFileExt;
 use lofty::probe::Probe;
 use lofty::tag::Accessor;
-use riffbox_core::{AudioProvider, AudioStream, MetadataCatalog, QualityPreset, RiffBoxError, Track};
+use riffbox_core::{
+    AudioProvider, AudioStream, MetadataCatalog, QualityPreset, RiffBoxError, Track,
+};
 use std::path::{Path, PathBuf};
 
 /// Local folder music library powered by `lofty` tag parsing.
