@@ -19,8 +19,9 @@ async fn get_session() -> Result<Arc<Session>, RiffBoxError> {
         .get_or_try_init(|| async {
             let root = torrent_root_dir();
             let _ = std::fs::create_dir_all(&root);
-            Session::new(root)
+            tokio::time::timeout(Duration::from_secs(10), Session::new(root))
                 .await
+                .map_err(|_| RiffBoxError::Provider("librqbit init timed out".to_string()))?
                 .map_err(|e| RiffBoxError::Provider(format!("librqbit init failed: {e}")))
         })
         .await
@@ -89,9 +90,11 @@ impl TorrentProvider {
             AddTorrent::from_url(source)
         };
 
-        let resp = session
-            .add_torrent(add, Some(opts))
+        let resp = tokio::time::timeout(Duration::from_secs(12), session.add_torrent(add, Some(opts)))
             .await
+            .map_err(|_| {
+                RiffBoxError::Metadata("torrent metadata timed out (no peers/DHT)".to_string())
+            })?
             .map_err(|e| RiffBoxError::Metadata(format!("torrent metadata failed: {e}")))?;
 
         let AddTorrentResponse::ListOnly(list) = resp else {
@@ -415,9 +418,12 @@ fn build_magnet(info_hash: &str, name: &str) -> String {
     format!(
         "magnet:?xt=urn:btih:{info_hash}&dn={dn}\
          &tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce\
+         &tr=http%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce\
+         &tr=udp%3A%2F%2Fopen.demonii.com%3A1337%2Fannounce\
          &tr=udp%3A%2F%2Fopen.stealth.si%3A80%2Fannounce\
          &tr=udp%3A%2F%2Ftracker.torrent.eu.org%3A451%2Fannounce\
-         &tr=udp%3A%2F%2Ftracker.openbittorrent.com%3A6969%2Fannounce"
+         &tr=udp%3A%2F%2Ftracker.openbittorrent.com%3A6969%2Fannounce\
+         &tr=https%3A%2F%2Ftracker.tamersunion.org%3A443%2Fannounce"
     )
 }
 

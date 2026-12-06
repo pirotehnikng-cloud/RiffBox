@@ -2007,17 +2007,28 @@ async fn search_best_torrent(
     }
 
     let mut last_err = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
     for item in items.into_iter().take(3) {
-        match TorrentProvider::list_audio_tracks(&item.link).await {
-            Ok(tracks) if !tracks.is_empty() => {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            last_err = Some("Torrent metadata lookup timed out".to_string());
+            break;
+        }
+        match tokio::time::timeout(remaining, TorrentProvider::list_audio_tracks(&item.link)).await
+        {
+            Ok(Ok(tracks)) if !tracks.is_empty() => {
                 return Ok((
                     item.link,
                     format!("TORRENT: {} ({} seeds)", item.title, item.seeders),
                     tracks,
                 ));
             }
-            Ok(_) => last_err = Some(format!("No audio files in '{}'", item.title)),
-            Err(e) => last_err = Some(e.to_string()),
+            Ok(Ok(_)) => last_err = Some(format!("No audio files in '{}'", item.title)),
+            Ok(Err(e)) => last_err = Some(e.to_string()),
+            Err(_) => {
+                last_err = Some("Torrent metadata lookup timed out".to_string());
+                break;
+            }
         }
     }
 

@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Radio Browser live stations
 
+## [0.9.8] - 2026-12-06
+
+### Fixed
+- Prevent `SEARCHING` / `BUSY` from hanging indefinitely when `librqbit` cannot fetch magnet metadata from peers (added 10s session init timeout, 12s metadata timeout, and 20s overall torrent search deadline)
+- Add HTTP/HTTPS public trackers to synthesized magnet links for networks where UDP trackers are blocked
+
 ## [0.9.7] - 2026-12-06
 
 ### Added
