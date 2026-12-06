@@ -291,6 +291,8 @@ struct RiffBoxApp {
     busy: bool,
     prefetch_cache: HashMap<usize, (AudioStream, Vec<u8>)>,
     prefetching: HashSet<usize>,
+    played_indices: HashSet<usize>,
+    autoplay_after_load: bool,
 }
 
 impl RiffBoxApp {
@@ -328,6 +330,8 @@ impl RiffBoxApp {
             busy: false,
             prefetch_cache: HashMap::new(),
             prefetching: HashSet::new(),
+            played_indices: HashSet::new(),
+            autoplay_after_load: false,
         }
     }
 
@@ -468,7 +472,8 @@ impl RiffBoxApp {
             return;
         }
         let seed_artist = self
-            .selected
+            .current_index
+            .or(self.selected)
             .and_then(|idx| self.playlist.get(idx))
             .map(|t| t.artist.clone())
             .filter(|a| !a.is_empty())
@@ -586,6 +591,7 @@ impl RiffBoxApp {
         self.audio.stop();
         self.selected = Some(index);
         self.current_index = Some(index);
+        self.played_indices.insert(index);
         self.current_stream = None;
         self.elapsed_secs = 0.0;
 
@@ -669,25 +675,42 @@ impl RiffBoxApp {
     }
 
     fn pick_next_index(&self, curr: usize) -> Option<usize> {
-        let len = self.playlist.len();
-        if len == 0 {
+        let unplayed: Vec<usize> = (0..self.playlist.len())
+            .filter(|i| *i != curr && !self.played_indices.contains(i))
+            .collect();
+        if unplayed.is_empty() {
             return None;
         }
         if !self.settings.shuffle {
-            return (curr + 1 < len).then_some(curr + 1);
-        }
-        if len == 1 {
-            return None;
+            return unplayed
+                .iter()
+                .copied()
+                .find(|&i| i > curr)
+                .or_else(|| unplayed.first().copied());
         }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos() as usize)
             .unwrap_or(1);
-        let mut next = nanos % len;
-        if next == curr {
-            next = (next + 1) % len;
+        Some(unplayed[nanos % unplayed.len()])
+    }
+
+    fn advance_or_refresh_radio(&mut self, ctx: &egui::Context) {
+        if let Some(idx) = self.current_index.or(self.selected) {
+            if let Some(next_idx) = self.pick_next_index(idx) {
+                self.play_index(next_idx, ctx);
+                return;
+            }
         }
-        Some(next)
+        self.audio.stop();
+        self.play_state = PlayState::Stopped;
+        self.elapsed_secs = 0.0;
+        if !self.playlist.is_empty() {
+            self.autoplay_after_load = true;
+            self.spawn_radio(ctx);
+        } else {
+            self.status_line = "PLAYLIST FINISHED".to_string();
+        }
     }
 
     fn spawn_download_ytdlp(&mut self, ctx: &egui::Context) {
@@ -718,17 +741,26 @@ impl RiffBoxApp {
                     self.busy = false;
                     self.prefetch_cache.clear();
                     self.prefetching.clear();
+                    self.played_indices.clear();
                     match tracks {
                         Ok(list) => {
                             let count = list.len();
                             self.playlist = list;
                             self.selected = if count > 0 { Some(0) } else { None };
                             self.status_line = format!("{label} ({count} TRACKS)");
+                            if self.autoplay_after_load {
+                                self.autoplay_after_load = false;
+                                if count > 0 {
+                                    self.play_index(0, ctx);
+                                    continue;
+                                }
+                            }
                             if count > 0 {
                                 self.schedule_prefetch(ctx, 0, 3);
                             }
                         }
                         Err(err) => {
+                            self.autoplay_after_load = false;
                             self.status_line = format!("ERROR: {err}");
                         }
                     }
@@ -1266,14 +1298,7 @@ impl eframe::App for RiffBoxApp {
         if self.play_state == PlayState::Playing {
             self.elapsed_secs += dt;
             if self.elapsed_secs > 1.0 && !self.busy && self.audio.is_finished() {
-                if let Some(idx) = self.current_index {
-                    if let Some(next_idx) = self.pick_next_index(idx) {
-                        self.play_index(next_idx, ctx);
-                    } else {
-                        self.play_state = PlayState::Stopped;
-                        self.status_line = "PLAYLIST FINISHED".to_string();
-                    }
-                }
+                self.advance_or_refresh_radio(ctx);
             }
             ctx.request_repaint_after(Duration::from_millis(80));
         }
@@ -1498,14 +1523,10 @@ impl eframe::App for RiffBoxApp {
                                 self.status_line = "STOPPED".to_string();
                             }
                             if deck_btn(ui, ">|", false)
-                                .on_hover_text("Следующий трек")
+                                .on_hover_text("Следующий трек (без повторов)")
                                 .clicked()
                             {
-                                if let Some(idx) = self.current_index.or(self.selected) {
-                                    if let Some(next_idx) = self.pick_next_index(idx) {
-                                        self.play_index(next_idx, ctx);
-                                    }
-                                }
+                                self.advance_or_refresh_radio(ctx);
                             }
 
                             ui.separator();

@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned
+### Added
+- Non-repeating track history (`played_indices`) within the active playlist for both sequential and `SHUF` modes
+- Automatic continuous Radio generation and playback when all tracks in the current playlist have been played
 - Radio Browser live stations
 
 ## [0.9.3] - 2026-12-06
