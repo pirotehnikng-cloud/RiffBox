@@ -124,7 +124,11 @@ impl AudioProvider for AudiusProvider {
         track: &Track,
         _quality: QualityPreset,
     ) -> Result<Option<AudioStream>, RiffBoxError> {
-        if let Some(id) = track.mbid.as_deref().and_then(|s| s.strip_prefix("audius:")) {
+        if let Some(id) = track
+            .mbid
+            .as_deref()
+            .and_then(|s| s.strip_prefix("audius:"))
+        {
             return Ok(Some(AudioStream {
                 provider: "audius".to_string(),
                 uri: format!("https://api.audius.co/v1/tracks/{id}/stream?app_name=RiffBox"),
@@ -139,15 +143,12 @@ impl AudioProvider for AudiusProvider {
             return Ok(None);
         };
 
-        let uri = hit
-            .stream
-            .and_then(|s| s.url)
-            .unwrap_or_else(|| {
-                format!(
-                    "https://api.audius.co/v1/tracks/{}/stream?app_name=RiffBox",
-                    hit.id
-                )
-            });
+        let uri = hit.stream.and_then(|s| s.url).unwrap_or_else(|| {
+            format!(
+                "https://api.audius.co/v1/tracks/{}/stream?app_name=RiffBox",
+                hit.id
+            )
+        });
 
         Ok(Some(AudioStream {
             provider: "audius".to_string(),
