@@ -677,6 +677,18 @@ impl AudioProvider for TorrentProvider {
             RiffBoxError::StreamNotFound("downloaded torrent audio file not found".to_string())
         })?;
 
+        if let Ok(mut f) = std::fs::File::open(&file_path) {
+            use std::io::Read;
+            let mut head = [0u8; 4096];
+            if let Ok(n) = f.read(&mut head) {
+                if n == 0 || head[..n].iter().all(|&b| b == 0) {
+                    return Err(RiffBoxError::Provider(
+                        "downloaded torrent file is empty/sparse".to_string(),
+                    ));
+                }
+            }
+        }
+
         let codec = codec_from_name(&file_path.to_string_lossy());
         Ok(Some(AudioStream {
             provider: "librqbit".to_string(),

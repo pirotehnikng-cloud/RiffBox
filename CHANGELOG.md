@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Radio Browser live stations
 
+## [0.9.10] - 2026-12-06
+
+### Fixed
+- Query top 4 torrent magnet candidates concurrently via `JoinSet` so dead peers on #1 do not time out the entire search
+- Reject zero-filled/sparse downloaded torrent files before passing them to the audio player
+
 ## [0.9.9] - 2026-12-06
 
 ### Fixed

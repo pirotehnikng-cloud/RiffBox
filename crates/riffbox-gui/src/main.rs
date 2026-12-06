@@ -2011,29 +2011,33 @@ async fn search_best_torrent(
             })?;
     }
 
+    let mut set = tokio::task::JoinSet::new();
+    for item in items.into_iter().take(4) {
+        set.spawn(async move {
+            let res = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                TorrentProvider::list_audio_tracks(&item.link),
+            )
+            .await;
+            (item, res)
+        });
+    }
+
     let mut last_err = None;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    for item in items.into_iter().take(3) {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            last_err = Some("Torrent metadata lookup timed out".to_string());
-            break;
-        }
-        match tokio::time::timeout(remaining, TorrentProvider::list_audio_tracks(&item.link)).await
-        {
-            Ok(Ok(tracks)) if !tracks.is_empty() => {
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((item, Ok(Ok(tracks)))) if !tracks.is_empty() => {
+                set.abort_all();
                 return Ok((
                     item.link,
                     format!("TORRENT: {} ({} seeds)", item.title, item.seeders),
                     tracks,
                 ));
             }
-            Ok(Ok(_)) => last_err = Some(format!("No audio files in '{}'", item.title)),
-            Ok(Err(e)) => last_err = Some(e.to_string()),
-            Err(_) => {
-                last_err = Some("Torrent metadata lookup timed out".to_string());
-                break;
-            }
+            Ok((item, Ok(Ok(_)))) => last_err = Some(format!("No audio files in '{}'", item.title)),
+            Ok((_, Ok(Err(e)))) => last_err = Some(e.to_string()),
+            Ok((_, Err(_))) => last_err = Some("Torrent metadata lookup timed out".to_string()),
+            Err(e) => last_err = Some(e.to_string()),
         }
     }
 
