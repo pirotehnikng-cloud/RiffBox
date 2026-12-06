@@ -361,13 +361,19 @@ impl RiffBoxApp {
             } else if let Some(q) = query.strip_prefix("audius:") {
                 source = "AUDIUS";
                 res = match AudiusProvider::new(proxy_opt) {
-                    Ok(audius) => audius.search_tracks(q.trim(), 15).await.map_err(|e| e.to_string()),
+                    Ok(audius) => audius
+                        .search_tracks(q.trim(), 15)
+                        .await
+                        .map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
                 };
             } else if let Some(q) = query.strip_prefix("bandcamp:") {
                 source = "BANDCAMP";
                 res = match BandcampProvider::new(proxy_opt) {
-                    Ok(bc) => bc.search_tracks(q.trim(), 15).await.map_err(|e| e.to_string()),
+                    Ok(bc) => bc
+                        .search_tracks(q.trim(), 15)
+                        .await
+                        .map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
                 };
             } else {
@@ -553,8 +559,7 @@ impl RiffBoxApp {
         self.rt.spawn(async move {
             let proxy_opt =
                 (!settings.proxy_url.trim().is_empty()).then_some(settings.proxy_url.as_str());
-            let chain = ProviderChain::new(build_providers(&settings, proxy_opt));
-            let result = match chain.resolve_with_quality(&track, settings.quality).await {
+            let result = match resolve_track_smart(&settings, proxy_opt, &track).await {
                 Ok(stream) => download_audio(&stream.uri, proxy_opt)
                     .await
                     .map(|bytes| (stream, bytes)),
@@ -591,8 +596,7 @@ impl RiffBoxApp {
             self.rt.spawn(async move {
                 let proxy_opt =
                     (!settings.proxy_url.trim().is_empty()).then_some(settings.proxy_url.as_str());
-                let chain = ProviderChain::new(build_providers(&settings, proxy_opt));
-                let result = match chain.resolve_with_quality(&track, settings.quality).await {
+                let result = match resolve_track_smart(&settings, proxy_opt, &track).await {
                     Ok(stream) => download_audio(&stream.uri, proxy_opt)
                         .await
                         .ok()
@@ -908,6 +912,37 @@ impl RiffBoxApp {
     }
 }
 
+async fn resolve_track_smart(
+    settings: &AppSettings,
+    proxy_opt: Option<&str>,
+    track: &Track,
+) -> Result<AudioStream, riffbox_core::RiffBoxError> {
+    if let Some(mbid) = track.mbid.as_deref() {
+        if mbid.starts_with("audius:") && settings.enable_audius {
+            if let Ok(p) = AudiusProvider::new(proxy_opt) {
+                if let Some(s) = p.resolve_with_quality(track, settings.quality).await? {
+                    return Ok(s);
+                }
+            }
+        } else if mbid.starts_with("bandcamp:") && settings.enable_bandcamp {
+            if let Ok(p) = BandcampProvider::new(proxy_opt) {
+                if let Some(s) = p.resolve_with_quality(track, settings.quality).await? {
+                    return Ok(s);
+                }
+            }
+        } else if mbid.starts_with("archive:") && settings.enable_archive {
+            if let Ok(p) = ArchiveProvider::new(proxy_opt) {
+                if let Some(s) = p.resolve_with_quality(track, settings.quality).await? {
+                    return Ok(s);
+                }
+            }
+        }
+    }
+
+    let chain = ProviderChain::new(build_providers(settings, proxy_opt));
+    chain.resolve_with_quality(track, settings.quality).await
+}
+
 fn build_providers(settings: &AppSettings, proxy_opt: Option<&str>) -> Vec<Box<dyn AudioProvider>> {
     let mut providers: Vec<Box<dyn AudioProvider>> = Vec::new();
     if settings.enable_local && !settings.local_music_dir.trim().is_empty() {
@@ -918,26 +953,11 @@ fn build_providers(settings: &AppSettings, proxy_opt: Option<&str>) -> Vec<Box<d
     if settings.enable_torrent {
         providers.push(Box::new(TorrentProvider));
     }
-    if settings.enable_audius {
-        if let Ok(audius) = AudiusProvider::new(proxy_opt) {
-            providers.push(Box::new(audius));
-        }
-    }
-    if settings.enable_bandcamp {
-        if let Ok(bc) = BandcampProvider::new(proxy_opt) {
-            providers.push(Box::new(bc));
-        }
-    }
     if settings.enable_ytdlp {
         providers.push(Box::new(YtDlpProvider::with_proxy(proxy_opt)));
     }
     if settings.enable_soundcloud {
         providers.push(Box::new(YtDlpProvider::soundcloud(proxy_opt)));
-    }
-    if settings.enable_archive {
-        if let Ok(archive) = ArchiveProvider::new(proxy_opt) {
-            providers.push(Box::new(archive));
-        }
     }
     if settings.enable_deezer {
         if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
