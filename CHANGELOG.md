@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.5.2] - 2026-12-06
+
+### Fixed
+- Extract raw ADTS `.aac` frames from YouTube DASH fragmented MP4 (`ftypdash`) containers in pure Rust (`dash_m4a_to_adts`) so playback starts at `00:00` instead of jumping to the end of the file
+
 ## [0.5.1] - 2026-12-06
 
 ### Fixed

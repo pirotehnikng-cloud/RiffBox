@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dash;
 #[cfg(windows)]
 mod win_player;
 
@@ -65,8 +66,12 @@ impl AudioEngine {
             let mut paused = false;
             loop {
                 match rx.recv_timeout(Duration::from_millis(150)) {
-                    Ok(AudioCmd::Play(bytes, ext, vol)) => {
+                    Ok(AudioCmd::Play(mut bytes, mut ext, vol)) => {
                         paused = false;
+                        if let Some(adts) = dash::dash_m4a_to_adts(&bytes) {
+                            bytes = adts;
+                            ext = "aac".to_string();
+                        }
                         match player.play_bytes(&bytes, &ext, vol) {
                             Ok(()) => empty_flag.store(false, Ordering::Relaxed),
                             Err(err) => {
@@ -125,9 +130,12 @@ impl AudioEngine {
 
             loop {
                 match rx.recv_timeout(Duration::from_millis(120)) {
-                    Ok(AudioCmd::Play(bytes, _ext, vol)) => {
+                    Ok(AudioCmd::Play(mut bytes, _ext, vol)) => {
                         if let Some(old) = sink.take() {
                             old.stop();
+                        }
+                        if let Some(adts) = dash::dash_m4a_to_adts(&bytes) {
+                            bytes = adts;
                         }
                         let offset = id3v2_offset(&bytes);
                         let trimmed = bytes[offset..].to_vec();
