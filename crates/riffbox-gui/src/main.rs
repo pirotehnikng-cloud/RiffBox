@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
-mod mf_decode;
+mod win_player;
 
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
 use reqwest::{Client, Proxy};
@@ -12,9 +12,9 @@ use riffbox_providers::{
     download_ytdlp, is_ytdlp_available, DeezerProvider, ListenBrainzRecommender,
     MusicBrainzCatalog, TorrentProvider, YtDlpProvider,
 };
-#[cfg(windows)]
-use rodio::buffer::SamplesBuffer;
+#[cfg(not(windows))]
 use rodio::{Decoder, OutputStream, Sink};
+#[cfg(not(windows))]
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -33,7 +33,7 @@ const BORDER_DARK: Color32 = Color32::from_rgb(12, 13, 18);
 const BORDER_LIGHT: Color32 = Color32::from_rgb(66, 70, 86);
 
 enum AudioCmd {
-    Play(Vec<u8>, f32),
+    Play(Vec<u8>, String, f32),
     Pause,
     Resume,
     Stop,
@@ -46,6 +46,66 @@ struct AudioEngine {
 }
 
 impl AudioEngine {
+    #[cfg(windows)]
+    fn new(ui_tx: Sender<AppEvent>, ctx: egui::Context) -> Self {
+        let (tx, rx) = mpsc::channel::<AudioCmd>();
+        let is_empty = Arc::new(AtomicBool::new(true));
+        let empty_flag = Arc::clone(&is_empty);
+
+        std::thread::spawn(move || {
+            let mut player = match win_player::WinAudioPlayer::new() {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = ui_tx.send(AppEvent::AudioError(err));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+
+            let mut paused = false;
+            loop {
+                match rx.recv_timeout(Duration::from_millis(150)) {
+                    Ok(AudioCmd::Play(bytes, ext, vol)) => {
+                        paused = false;
+                        match player.play_bytes(&bytes, &ext, vol) {
+                            Ok(()) => empty_flag.store(false, Ordering::Relaxed),
+                            Err(err) => {
+                                empty_flag.store(true, Ordering::Relaxed);
+                                let _ = ui_tx.send(AppEvent::AudioError(err));
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                    Ok(AudioCmd::Pause) => {
+                        paused = true;
+                        player.pause();
+                    }
+                    Ok(AudioCmd::Resume) => {
+                        paused = false;
+                        player.resume();
+                    }
+                    Ok(AudioCmd::Stop) => {
+                        paused = false;
+                        player.stop();
+                        empty_flag.store(true, Ordering::Relaxed);
+                    }
+                    Ok(AudioCmd::SetVolume(vol)) => {
+                        player.set_volume(vol);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !paused && player.is_finished() {
+                            empty_flag.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+
+        Self { tx, is_empty }
+    }
+
+    #[cfg(not(windows))]
     fn new(ui_tx: Sender<AppEvent>, ctx: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCmd>();
         let is_empty = Arc::new(AtomicBool::new(true));
@@ -65,51 +125,13 @@ impl AudioEngine {
 
             loop {
                 match rx.recv_timeout(Duration::from_millis(120)) {
-                    Ok(AudioCmd::Play(bytes, vol)) => {
+                    Ok(AudioCmd::Play(bytes, _ext, vol)) => {
                         if let Some(old) = sink.take() {
                             old.stop();
                         }
                         let offset = id3v2_offset(&bytes);
                         let trimmed = bytes[offset..].to_vec();
                         let byte_len = trimmed.len();
-
-                        #[cfg(windows)]
-                        let mf_pcm = if trimmed.starts_with(b"\x00\x00\x00")
-                            && trimmed.get(4..8) == Some(b"ftyp")
-                        {
-                            Some(mf_decode::decode_bytes_to_pcm(&trimmed, "m4a"))
-                        } else {
-                            None
-                        };
-
-                        #[cfg(windows)]
-                        if let Some(Ok((channels, rate, pcm))) = mf_pcm {
-                            match Sink::try_new(&handle) {
-                                Ok(new_sink) => {
-                                    new_sink.set_volume(vol);
-                                    new_sink.append(SamplesBuffer::new(channels, rate, pcm));
-                                    new_sink.play();
-                                    empty_flag.store(false, Ordering::Relaxed);
-                                    sink = Some(new_sink);
-                                }
-                                Err(err) => {
-                                    empty_flag.store(true, Ordering::Relaxed);
-                                    let _ = ui_tx.send(AppEvent::AudioError(format!(
-                                        "AUDIO SINK ERROR: {err}"
-                                    )));
-                                    ctx.request_repaint();
-                                }
-                            }
-                            continue;
-                        } else if let Some(Err(mf_err)) = mf_pcm {
-                            empty_flag.store(true, Ordering::Relaxed);
-                            let _ = ui_tx.send(AppEvent::AudioError(format!(
-                                "MF DECODE ERROR ({byte_len}B): {mf_err}"
-                            )));
-                            ctx.request_repaint();
-                            continue;
-                        }
-
                         let decoded = Decoder::new(Cursor::new(trimmed.clone()))
                             .or_else(|_| Decoder::new_mp3(Cursor::new(trimmed)));
                         match decoded {
@@ -172,9 +194,9 @@ impl AudioEngine {
         Self { tx, is_empty }
     }
 
-    fn play(&self, bytes: Vec<u8>, volume: f32) {
+    fn play(&self, bytes: Vec<u8>, ext: String, volume: f32) {
         self.is_empty.store(false, Ordering::Relaxed);
-        let _ = self.tx.send(AudioCmd::Play(bytes, volume));
+        let _ = self.tx.send(AudioCmd::Play(bytes, ext, volume));
     }
 
     fn pause(&self) {
@@ -470,7 +492,8 @@ impl RiffBoxApp {
                 } => match result {
                     Ok((stream, bytes)) => {
                         let vol = (self.volume as f32 / 100.0).powi(2);
-                        self.audio.play(bytes, vol);
+                        let ext = guess_ext(&stream);
+                        self.audio.play(bytes, ext, vol);
                         self.current_index = Some(index);
                         self.play_state = PlayState::Playing;
                         self.elapsed_secs = 0.0;
@@ -524,6 +547,24 @@ async fn download_audio(uri: &str, proxy_url: Option<&str>) -> Result<Vec<u8>, S
     Ok(bytes.to_vec())
 }
 
+fn guess_ext(stream: &AudioStream) -> String {
+    if let Some(path) = stream.uri.strip_prefix("file://") {
+        if let Some(ext) = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+        {
+            return ext.to_lowercase();
+        }
+    }
+    match stream.codec.as_deref() {
+        Some(c) if c.contains("mp4") || c.contains("aac") => "m4a".to_string(),
+        Some(c) if c.contains("flac") => "flac".to_string(),
+        Some(c) if c.contains("vorbis") || c.contains("ogg") => "ogg".to_string(),
+        _ => "mp3".to_string(),
+    }
+}
+
+#[cfg(not(windows))]
 fn id3v2_offset(bytes: &[u8]) -> usize {
     if bytes.len() >= 10 && bytes.starts_with(b"ID3") {
         let size = ((bytes[6] as usize & 0x7f) << 21)
@@ -1023,6 +1064,7 @@ mod tests {
         assert_eq!(format_mm_ss(506), "08:26");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn skips_empty_id3v2_header() {
         let mut buf = vec![0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];

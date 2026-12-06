@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.4.4] - 2026-12-06
+
+### Fixed
+- Use Windows native WinRT `MediaPlayer` (`windows::Media::Playback::MediaPlayer`) on Windows to play DASH `.m4a`, `.mp3`, `.flac`, `.ogg`, and `.wav` natively without `IMFSourceReader` or `symphonia-isomp4` issues
+
 ## [0.4.3] - 2026-12-06
 
 ### Fixed
