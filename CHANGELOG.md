@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.6.0] - 2026-12-06
+
+### Added
+- Interactive clickable & draggable seek bar in `riffbox-gui` (`MediaPlaybackSession::SetPosition` on Windows, `Sink::try_seek` on Linux/macOS)
+- Multi-track background prefetch cache (`prefetch_cache`) that preloads the first 3 tracks after `SEARCH`/`RADIO` and up to 3 upcoming tracks ahead for instant switching
+- Faster `ytsearch3` lookup in `YtDlpProvider`
+
 ## [0.5.2] - 2026-12-06
 
 ### Fixed

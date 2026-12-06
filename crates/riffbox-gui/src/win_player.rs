@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use windows::core::HSTRING;
-use windows::Foundation::Uri;
+use windows::Foundation::{TimeSpan, Uri};
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::{MediaPlaybackState, MediaPlayer};
 
@@ -76,6 +76,13 @@ impl WinAudioPlayer {
 
     pub fn set_volume(&self, volume: f32) {
         let _ = self.player.SetVolume(volume.clamp(0.0, 1.0) as f64);
+    }
+
+    pub fn seek(&self, secs: f32) {
+        if let Ok(session) = self.player.PlaybackSession() {
+            let ticks = (secs.max(0.0) as f64 * 10_000_000.0) as i64;
+            let _ = session.SetPosition(TimeSpan { Duration: ticks });
+        }
     }
 
     pub fn is_finished(&mut self) -> bool {

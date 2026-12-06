@@ -17,6 +17,7 @@ use riffbox_providers::{
 use rodio::{Decoder, OutputStream, Sink};
 #[cfg(not(windows))]
 use std::io::Cursor;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -39,6 +40,7 @@ enum AudioCmd {
     Resume,
     Stop,
     SetVolume(f32),
+    Seek(f32),
 }
 
 struct AudioEngine {
@@ -96,6 +98,9 @@ impl AudioEngine {
                     }
                     Ok(AudioCmd::SetVolume(vol)) => {
                         player.set_volume(vol);
+                    }
+                    Ok(AudioCmd::Seek(secs)) => {
+                        player.seek(secs);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if !paused && player.is_finished() {
@@ -189,6 +194,11 @@ impl AudioEngine {
                             s.set_volume(vol);
                         }
                     }
+                    Ok(AudioCmd::Seek(secs)) => {
+                        if let Some(s) = &sink {
+                            let _ = s.try_seek(Duration::from_secs_f32(secs.max(0.0)));
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if let Some(s) = &sink {
                             empty_flag.store(s.empty(), Ordering::Relaxed);
@@ -222,6 +232,10 @@ impl AudioEngine {
 
     fn set_volume(&self, volume: f32) {
         let _ = self.tx.send(AudioCmd::SetVolume(volume));
+    }
+
+    fn seek(&self, secs: f32) {
+        let _ = self.tx.send(AudioCmd::Seek(secs));
     }
 
     fn is_finished(&self) -> bool {
@@ -273,8 +287,8 @@ struct RiffBoxApp {
     ytdlp_ready: bool,
     status_line: String,
     busy: bool,
-    prefetched: Option<(usize, AudioStream, Vec<u8>)>,
-    prefetching_index: Option<usize>,
+    prefetch_cache: HashMap<usize, (AudioStream, Vec<u8>)>,
+    prefetching: HashSet<usize>,
 }
 
 impl RiffBoxApp {
@@ -313,8 +327,8 @@ impl RiffBoxApp {
             ytdlp_ready: is_ytdlp_available(),
             status_line: "READY - SEARCH, PASTE MAGNET, OR PRESS RADIO".to_string(),
             busy: false,
-            prefetched: None,
-            prefetching_index: None,
+            prefetch_cache: HashMap::new(),
+            prefetching: HashSet::new(),
         }
     }
 
@@ -431,23 +445,21 @@ impl RiffBoxApp {
         self.current_stream = None;
         self.elapsed_secs = 0.0;
 
-        if let Some((cached_idx, stream, bytes)) = self.prefetched.take() {
-            if cached_idx == index {
-                let vol = (self.volume as f32 / 100.0).powi(2);
-                let ext = guess_ext(&stream);
-                self.audio.play(bytes, ext, vol);
-                self.play_state = PlayState::Playing;
-                self.last_tick = Instant::now();
-                self.status_line = format!(
-                    "PLAYING [{}]: {} - {}",
-                    stream.provider.to_uppercase(),
-                    track.artist,
-                    track.title
-                );
-                self.current_stream = Some(stream);
-                self.maybe_prefetch_next(ctx);
-                return;
-            }
+        if let Some((stream, bytes)) = self.prefetch_cache.remove(&index) {
+            let vol = (self.volume as f32 / 100.0).powi(2);
+            let ext = guess_ext(&stream);
+            self.audio.play(bytes, ext, vol);
+            self.play_state = PlayState::Playing;
+            self.last_tick = Instant::now();
+            self.status_line = format!(
+                "PLAYING [{}]: {} - {}",
+                stream.provider.to_uppercase(),
+                track.artist,
+                track.title
+            );
+            self.current_stream = Some(stream);
+            self.schedule_prefetch(ctx, index + 1, 3);
+            return;
         }
 
         self.play_state = PlayState::Stopped;
@@ -485,56 +497,47 @@ impl RiffBoxApp {
         });
     }
 
-    fn maybe_prefetch_next(&mut self, ctx: &egui::Context) {
-        let Some(curr) = self.current_index else {
-            return;
-        };
-        let next_idx = curr + 1;
-        if next_idx >= self.playlist.len() {
-            return;
-        }
-        if self
-            .prefetched
-            .as_ref()
-            .is_some_and(|(i, _, _)| *i == next_idx)
-            || self.prefetching_index == Some(next_idx)
-        {
-            return;
-        }
-        let Some(track) = self.playlist.get(next_idx).cloned() else {
-            return;
-        };
-
-        self.prefetching_index = Some(next_idx);
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let proxy = self.proxy_url.clone();
-        let quality = self.quality;
-
-        self.rt.spawn(async move {
-            let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
-            let mut providers: Vec<Box<dyn AudioProvider>> = vec![
-                Box::new(TorrentProvider),
-                Box::new(YtDlpProvider::with_proxy(proxy_opt)),
-            ];
-            if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
-                providers.push(Box::new(deezer));
+    fn schedule_prefetch(&mut self, ctx: &egui::Context, start_idx: usize, count: usize) {
+        let end = (start_idx + count).min(self.playlist.len());
+        for idx in start_idx..end {
+            if self.prefetching.len() >= 2 {
+                break;
             }
-            let chain = ProviderChain::new(providers);
-            let result = match chain.resolve_with_quality(&track, quality).await {
-                Ok(stream) => download_audio(&stream.uri, proxy_opt)
-                    .await
-                    .ok()
-                    .map(|bytes| (stream, bytes)),
-                Err(_) => None,
+            if self.prefetch_cache.contains_key(&idx) || self.prefetching.contains(&idx) {
+                continue;
+            }
+            let Some(track) = self.playlist.get(idx).cloned() else {
+                continue;
             };
 
-            let _ = tx.send(AppEvent::Prefetched {
-                index: next_idx,
-                result,
+            self.prefetching.insert(idx);
+            let tx = self.tx.clone();
+            let ctx = ctx.clone();
+            let proxy = self.proxy_url.clone();
+            let quality = self.quality;
+
+            self.rt.spawn(async move {
+                let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
+                let mut providers: Vec<Box<dyn AudioProvider>> = vec![
+                    Box::new(TorrentProvider),
+                    Box::new(YtDlpProvider::with_proxy(proxy_opt)),
+                ];
+                if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
+                    providers.push(Box::new(deezer));
+                }
+                let chain = ProviderChain::new(providers);
+                let result = match chain.resolve_with_quality(&track, quality).await {
+                    Ok(stream) => download_audio(&stream.uri, proxy_opt)
+                        .await
+                        .ok()
+                        .map(|bytes| (stream, bytes)),
+                    Err(_) => None,
+                };
+
+                let _ = tx.send(AppEvent::Prefetched { index: idx, result });
+                ctx.request_repaint();
             });
-            ctx.request_repaint();
-        });
+        }
     }
 
     fn spawn_download_ytdlp(&mut self, ctx: &egui::Context) {
@@ -563,14 +566,17 @@ impl RiffBoxApp {
             match ev {
                 AppEvent::TracksLoaded { label, tracks } => {
                     self.busy = false;
-                    self.prefetched = None;
-                    self.prefetching_index = None;
+                    self.prefetch_cache.clear();
+                    self.prefetching.clear();
                     match tracks {
                         Ok(list) => {
                             let count = list.len();
                             self.playlist = list;
                             self.selected = if count > 0 { Some(0) } else { None };
                             self.status_line = format!("{label} ({count} TRACKS)");
+                            if count > 0 {
+                                self.schedule_prefetch(ctx, 0, 3);
+                            }
                         }
                         Err(err) => {
                             self.status_line = format!("ERROR: {err}");
@@ -599,7 +605,7 @@ impl RiffBoxApp {
                                 track.title
                             );
                             self.current_stream = Some(stream);
-                            self.maybe_prefetch_next(ctx);
+                            self.schedule_prefetch(ctx, index + 1, 3);
                         }
                         Err(err) => {
                             self.play_state = PlayState::Stopped;
@@ -608,11 +614,19 @@ impl RiffBoxApp {
                     }
                 }
                 AppEvent::Prefetched { index, result } => {
-                    if self.prefetching_index == Some(index) {
-                        self.prefetching_index = None;
-                    }
+                    self.prefetching.remove(&index);
                     if let Some((stream, bytes)) = result {
-                        self.prefetched = Some((index, stream, bytes));
+                        if self.prefetch_cache.len() >= 6 {
+                            if let Some(&oldest) = self.prefetch_cache.keys().min() {
+                                self.prefetch_cache.remove(&oldest);
+                            }
+                        }
+                        self.prefetch_cache.insert(index, (stream, bytes));
+                    }
+                    if let Some(curr) = self.current_index {
+                        self.schedule_prefetch(ctx, curr + 1, 3);
+                    } else if !self.playlist.is_empty() {
+                        self.schedule_prefetch(ctx, 0, 3);
                     }
                 }
                 AppEvent::YtDlpInstalled(res) => {
@@ -689,6 +703,42 @@ fn id3v2_offset(bytes: &[u8]) -> usize {
 
 fn format_mm_ss(secs: u32) -> String {
     format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+fn draw_seek_bar(ui: &mut egui::Ui, progress: f32, can_seek: bool) -> Option<f32> {
+    let desired = Vec2::new(ui.available_width(), 12.0);
+    let sense = if can_seek {
+        egui::Sense::click_and_drag()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    let painter = ui.painter_at(rect);
+
+    painter.rect_filled(rect, Rounding::same(2.0), LCD_BG);
+    painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, BORDER_DARK));
+
+    let fill_w = (rect.width() - 4.0) * progress.clamp(0.0, 1.0);
+    if fill_w > 1.0 {
+        let fill_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 2.0, rect.top() + 2.0),
+            egui::pos2(rect.left() + 2.0 + fill_w, rect.bottom() - 2.0),
+        );
+        painter.rect_filled(fill_rect, Rounding::same(1.0), LCD_GREEN);
+    }
+
+    if can_seek {
+        let knob_x = (rect.left() + 2.0 + fill_w).clamp(rect.left() + 4.0, rect.right() - 4.0);
+        painter.circle_filled(egui::pos2(knob_x, rect.center().y), 4.5, AMBER);
+    }
+
+    if can_seek && (resp.clicked() || resp.dragged()) {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let ratio = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            return Some(ratio);
+        }
+    }
+    None
 }
 
 fn draw_spectrum(ui: &mut egui::Ui, playing: bool, time: f64) {
@@ -805,11 +855,14 @@ impl eframe::App for RiffBoxApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if self.prefetched.is_some() {
+                                    if !self.prefetch_cache.is_empty() {
                                         ui.label(
-                                            RichText::new("NEXT READY")
-                                                .font(FontId::new(10.0, FontFamily::Monospace))
-                                                .color(LCD_DIM),
+                                            RichText::new(format!(
+                                                "CACHED:{}",
+                                                self.prefetch_cache.len()
+                                            ))
+                                            .font(FontId::new(10.0, FontFamily::Monospace))
+                                            .color(LCD_DIM),
                                         );
                                     }
                                     let badge = if self.busy {
@@ -929,11 +982,12 @@ impl eframe::App for RiffBoxApp {
                         } else {
                             0.0
                         };
-                        ui.add(
-                            egui::ProgressBar::new(progress)
-                                .desired_height(8.0)
-                                .fill(LCD_GREEN),
-                        );
+                        let can_seek = total_secs > 0 && self.play_state != PlayState::Stopped;
+                        if let Some(new_ratio) = draw_seek_bar(ui, progress, can_seek) {
+                            let new_secs = new_ratio * total_secs as f32;
+                            self.elapsed_secs = new_secs;
+                            self.audio.seek(new_secs);
+                        }
 
                         ui.add_space(8.0);
 
@@ -1150,12 +1204,18 @@ impl eframe::App for RiffBoxApp {
                                         .duration_secs
                                         .map(format_mm_ss)
                                         .unwrap_or_else(|| "--:--".to_string());
+                                    let cached_mark = if self.prefetch_cache.contains_key(&idx) {
+                                        " *"
+                                    } else {
+                                        ""
+                                    };
                                     let row_text = format!(
-                                        "{:02}. {} - {}  [{}]",
+                                        "{:02}. {} - {}  [{}]{}",
                                         idx + 1,
                                         track.artist,
                                         track.title,
-                                        dur
+                                        dur,
+                                        cached_mark
                                     );
                                     let color = if is_current {
                                         Color32::WHITE

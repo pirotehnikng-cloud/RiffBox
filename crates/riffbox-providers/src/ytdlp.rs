@@ -246,7 +246,7 @@ impl AudioProvider for YtDlpProvider {
         track: &Track,
         quality: QualityPreset,
     ) -> Result<Option<AudioStream>, RiffBoxError> {
-        let search_query = format!("ytsearch5:{} - {}", track.artist, track.title);
+        let search_query = format!("ytsearch3:{} - {}", track.artist, track.title);
         let fmt = format_selector(quality);
         let mut args = vec![
             "--dump-json".to_string(),
