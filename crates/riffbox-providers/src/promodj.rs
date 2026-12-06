@@ -105,11 +105,7 @@ fn extract_mp3_url(html: &str) -> Option<String> {
 fn title_from_promodj_url(url: &str) -> (String, String) {
     let parts: Vec<&str> = url.split('/').collect();
     let artist = parts.get(3).copied().unwrap_or("PromoDJ").replace('_', " ");
-    let title = parts
-        .last()
-        .copied()
-        .unwrap_or("Track")
-        .replace('_', " ");
+    let title = parts.last().copied().unwrap_or("Track").replace('_', " ");
     (artist, title)
 }
 
@@ -152,7 +148,11 @@ impl AudioProvider for PromoDjProvider {
         track: &Track,
         quality: QualityPreset,
     ) -> Result<Option<AudioStream>, RiffBoxError> {
-        let url = if let Some(u) = track.mbid.as_deref().and_then(|s| s.strip_prefix("promodj:")) {
+        let url = if let Some(u) = track
+            .mbid
+            .as_deref()
+            .and_then(|s| s.strip_prefix("promodj:"))
+        {
             u.to_string()
         } else {
             let query = format!("{} {}", track.artist, track.title);

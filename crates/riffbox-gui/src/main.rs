@@ -630,6 +630,28 @@ impl RiffBoxApp {
         }
     }
 
+    fn pick_next_index(&self, curr: usize) -> Option<usize> {
+        let len = self.playlist.len();
+        if len == 0 {
+            return None;
+        }
+        if !self.settings.shuffle {
+            return (curr + 1 < len).then_some(curr + 1);
+        }
+        if len == 1 {
+            return None;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(1);
+        let mut next = nanos % len;
+        if next == curr {
+            next = (next + 1) % len;
+        }
+        Some(next)
+    }
+
     fn spawn_download_ytdlp(&mut self, ctx: &egui::Context) {
         if self.busy {
             return;
@@ -1192,8 +1214,8 @@ impl eframe::App for RiffBoxApp {
             self.elapsed_secs += dt;
             if self.elapsed_secs > 1.0 && !self.busy && self.audio.is_finished() {
                 if let Some(idx) = self.current_index {
-                    if idx + 1 < self.playlist.len() {
-                        self.play_index(idx + 1, ctx);
+                    if let Some(next_idx) = self.pick_next_index(idx) {
+                        self.play_index(next_idx, ctx);
                     } else {
                         self.play_state = PlayState::Stopped;
                         self.status_line = "PLAYLIST FINISHED".to_string();
@@ -1427,13 +1449,21 @@ impl eframe::App for RiffBoxApp {
                                 .clicked()
                             {
                                 if let Some(idx) = self.current_index.or(self.selected) {
-                                    if idx + 1 < self.playlist.len() {
-                                        self.play_index(idx + 1, ctx);
+                                    if let Some(next_idx) = self.pick_next_index(idx) {
+                                        self.play_index(next_idx, ctx);
                                     }
                                 }
                             }
 
                             ui.separator();
+
+                            if deck_btn(ui, "SHUF", self.settings.shuffle)
+                                .on_hover_text("Случайный порядок воспроизведения (Shuffle)")
+                                .clicked()
+                            {
+                                self.settings.shuffle = !self.settings.shuffle;
+                                self.settings.save();
+                            }
 
                             if deck_btn(ui, "RADIO", false)
                                 .on_hover_text("Подобрать похожие треки (Radio)")

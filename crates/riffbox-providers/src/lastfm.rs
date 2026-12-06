@@ -28,7 +28,11 @@ impl LastFmRecommender {
         })
     }
 
-    async fn similar_artists(&self, artist: &str, limit: usize) -> Result<Vec<String>, RiffBoxError> {
+    async fn similar_artists(
+        &self,
+        artist: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, RiffBoxError> {
         let limit_str = limit.clamp(1, 20).to_string();
         let resp = self
             .client

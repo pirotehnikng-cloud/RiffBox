@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Planned
+- Radio Browser live stations
+
+## [0.9.2] - 2026-12-06
+
 ### Added
+- `SHUF` (Shuffle) toggle button in the player deck to play playlists in random order (persisted in `settings.json`)
 - `LastFmRecommender` (`ws.audioscrobbler.com`) for accurate Russian & international artist/track recommendations (with optional `LAST.FM KEY` in Settings)
 - `PromoDjProvider` (`promodj.com`) for Russian electronic & DJ tracks (`promodj:<query>`)
-
-### Planned
 
 ## [0.9.1] - 2026-12-06
 
