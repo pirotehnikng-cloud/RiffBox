@@ -488,53 +488,91 @@ impl RiffBoxApp {
         self.rt.spawn(async move {
             let proxy_opt =
                 (!settings.proxy_url.trim().is_empty()).then_some(settings.proxy_url.as_str());
+            let clean_artist = seed_artist
+                .split(" feat.")
+                .next()
+                .unwrap_or(&seed_artist)
+                .split(" (feat.")
+                .next()
+                .unwrap_or(&seed_artist)
+                .trim()
+                .to_string();
+
             let seed = Track {
                 mbid: None,
                 title: String::new(),
-                artist: seed_artist.clone(),
+                artist: clean_artist.clone(),
                 album: None,
                 duration_secs: None,
             };
-            let mut source = "NONE";
-            let mut res: Result<Vec<Track>, String> =
-                Err("No recommendation source enabled in Settings".to_string());
+            let mut combined: Vec<Track> = Vec::new();
+            let mut sources: Vec<&str> = Vec::new();
+            let mut last_err: Option<String> = None;
 
             if !settings.lastfm_api_key.trim().is_empty() {
-                if let Ok(lfm) = LastFmRecommender::new(&settings.lastfm_api_key, proxy_opt) {
-                    if let Ok(tracks) = lfm.recommend(std::slice::from_ref(&seed), 15).await {
-                        if !tracks.is_empty() {
-                            source = "LAST.FM RADIO";
-                            res = Ok(tracks);
+                match LastFmRecommender::new(&settings.lastfm_api_key, proxy_opt) {
+                    Ok(lfm) => match lfm.recommend(std::slice::from_ref(&seed), 15).await {
+                        Ok(tracks) if !tracks.is_empty() => {
+                            sources.push("LAST.FM");
+                            merge_unique_tracks(&mut combined, tracks, 15);
                         }
-                    }
+                        Ok(_) => {}
+                        Err(e) => last_err = Some(e.to_string()),
+                    },
+                    Err(e) => last_err = Some(e.to_string()),
                 }
             }
 
-            if res.is_err() && settings.enable_musicbrainz {
-                source = "LISTENBRAINZ RADIO";
-                res = match ListenBrainzRecommender::with_proxy(proxy_opt) {
-                    Ok(rec) => rec
-                        .recommend(std::slice::from_ref(&seed), 15)
-                        .await
-                        .map_err(|e| e.to_string()),
-                    Err(e) => Err(e.to_string()),
-                };
+            if combined.len() < 15 && settings.enable_musicbrainz {
+                match ListenBrainzRecommender::with_proxy(proxy_opt) {
+                    Ok(rec) => match rec.recommend(std::slice::from_ref(&seed), 15).await {
+                        Ok(tracks) if !tracks.is_empty() => {
+                            sources.push("LISTENBRAINZ");
+                            merge_unique_tracks(&mut combined, tracks, 15);
+                        }
+                        Ok(_) => {}
+                        Err(e) => last_err = Some(e.to_string()),
+                    },
+                    Err(e) => last_err = Some(e.to_string()),
+                }
             }
 
-            if res.is_err() && settings.enable_deezer {
+            if combined.len() < 15 && settings.enable_deezer {
                 if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
-                    match deezer.recommend(&[seed], 15).await {
-                        Ok(tracks) => {
-                            source = "DEEZER RADIO";
-                            res = Ok(tracks);
+                    match deezer.recommend(std::slice::from_ref(&seed), 15).await {
+                        Ok(tracks) if !tracks.is_empty() => {
+                            sources.push("DEEZER");
+                            merge_unique_tracks(&mut combined, tracks, 15);
                         }
-                        Err(e) => res = Err(e.to_string()),
+                        Ok(_) => {}
+                        Err(e) => last_err = Some(e.to_string()),
+                    }
+                    if combined.len() < 10 {
+                        if let Ok(tracks) = deezer.search_tracks(&clean_artist, 15).await {
+                            if !tracks.is_empty() {
+                                if !sources.contains(&"DEEZER") {
+                                    sources.push("DEEZER");
+                                }
+                                merge_unique_tracks(&mut combined, tracks, 15);
+                            }
+                        }
                     }
                 }
             }
+
+            let source = if sources.is_empty() {
+                "RADIO".to_string()
+            } else {
+                sources.join("+")
+            };
+            let res = if combined.is_empty() {
+                Err(last_err.unwrap_or_else(|| "No recommendations found".to_string()))
+            } else {
+                Ok(combined)
+            };
 
             let _ = tx.send(AppEvent::TracksLoaded {
-                label: format!("{source}: {seed_artist}"),
+                label: format!("{source}: {clean_artist}"),
                 tracks: res,
             });
             ctx.request_repaint();
@@ -1031,6 +1069,21 @@ async fn resolve_track_smart(
 
     let chain = ProviderChain::new(build_providers(settings, proxy_opt));
     chain.resolve_with_quality(track, settings.quality).await
+}
+
+fn merge_unique_tracks(dst: &mut Vec<Track>, incoming: Vec<Track>, max_len: usize) {
+    for track in incoming {
+        if dst.len() >= max_len {
+            break;
+        }
+        let dup = dst.iter().any(|existing| {
+            existing.artist.eq_ignore_ascii_case(&track.artist)
+                && existing.title.eq_ignore_ascii_case(&track.title)
+        });
+        if !dup {
+            dst.push(track);
+        }
+    }
 }
 
 fn build_providers(settings: &AppSettings, proxy_opt: Option<&str>) -> Vec<Box<dyn AudioProvider>> {
