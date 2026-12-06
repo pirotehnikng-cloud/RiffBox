@@ -27,7 +27,12 @@ impl Default for AppSettings {
             .unwrap_or_default();
         let default_music = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
-            .map(|h| PathBuf::from(h).join("Music").to_string_lossy().into_owned())
+            .map(|h| {
+                PathBuf::from(h)
+                    .join("Music")
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .unwrap_or_default();
 
         Self {
