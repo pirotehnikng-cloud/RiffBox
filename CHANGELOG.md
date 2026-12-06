@@ -8,13 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `riffbox-core`: `MetadataCatalog` trait and `ProviderChain` priority fallback resolver
-- `riffbox-providers`: `MusicBrainzCatalog`, `ListenBrainzRecommender`, and `YtDlpProvider` with duration-aware filtering
-- `riffbox-cli`: `search`, `recommend`, and `resolve` subcommands via `clap`
+- `LastFmRecommender` (`ws.audioscrobbler.com`) for accurate Russian & international artist/track recommendations (with optional `LAST.FM KEY` in Settings)
+- `PromoDjProvider` (`promodj.com`) for Russian electronic & DJ tracks (`promodj:<query>`)
 
 ### Planned
-- `librqbit` BitTorrent streaming provider
-- Native audio playback engine (`symphonia` + `rodio`)
 
 ## [0.9.1] - 2026-12-06
 

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct AppSettings {
     pub proxy_url: String,
+    pub lastfm_api_key: String,
     pub volume: u8,
     pub quality: QualityPreset,
     pub enable_musicbrainz: bool,
@@ -14,6 +15,7 @@ pub struct AppSettings {
     pub enable_soundcloud: bool,
     pub enable_audius: bool,
     pub enable_bandcamp: bool,
+    pub enable_promodj: bool,
     pub enable_archive: bool,
     pub enable_torrent: bool,
     pub enable_local: bool,
@@ -37,6 +39,7 @@ impl Default for AppSettings {
 
         Self {
             proxy_url: default_proxy,
+            lastfm_api_key: std::env::var("LASTFM_API_KEY").unwrap_or_default(),
             volume: 80,
             quality: QualityPreset::Best,
             enable_musicbrainz: true,
@@ -45,6 +48,7 @@ impl Default for AppSettings {
             enable_soundcloud: true,
             enable_audius: true,
             enable_bandcamp: true,
+            enable_promodj: true,
             enable_archive: true,
             enable_torrent: true,
             enable_local: true,
@@ -101,6 +105,7 @@ mod tests {
     fn roundtrips_settings_json() {
         let s = AppSettings {
             proxy_url: "http://127.0.0.1:8080".to_string(),
+            lastfm_api_key: String::new(),
             volume: 65,
             quality: QualityPreset::High320,
             enable_musicbrainz: true,
@@ -109,6 +114,7 @@ mod tests {
             enable_soundcloud: true,
             enable_audius: true,
             enable_bandcamp: true,
+            enable_promodj: true,
             enable_archive: true,
             enable_torrent: true,
             enable_local: true,

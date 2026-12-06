@@ -12,8 +12,8 @@ use riffbox_core::{
 };
 use riffbox_providers::{
     download_ytdlp, is_ytdlp_available, ArchiveProvider, AudiusProvider, BandcampProvider,
-    DeezerProvider, ListenBrainzRecommender, LocalLibraryProvider, MusicBrainzCatalog,
-    TorrentProvider, YtDlpProvider,
+    DeezerProvider, LastFmRecommender, ListenBrainzRecommender, LocalLibraryProvider,
+    MusicBrainzCatalog, PromoDjProvider, TorrentProvider, YtDlpProvider,
 };
 #[cfg(not(windows))]
 use rodio::{Decoder, OutputStream, Sink};
@@ -376,6 +376,15 @@ impl RiffBoxApp {
                         .map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
                 };
+            } else if let Some(q) = query.strip_prefix("promodj:") {
+                source = "PROMODJ";
+                res = match PromoDjProvider::new(proxy_opt) {
+                    Ok(pdj) => pdj
+                        .search_tracks(q.trim(), 15)
+                        .await
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
             } else {
                 if settings.enable_musicbrainz {
                     source = "MUSICBRAINZ";
@@ -490,7 +499,18 @@ impl RiffBoxApp {
             let mut res: Result<Vec<Track>, String> =
                 Err("No recommendation source enabled in Settings".to_string());
 
-            if settings.enable_musicbrainz {
+            if !settings.lastfm_api_key.trim().is_empty() {
+                if let Ok(lfm) = LastFmRecommender::new(&settings.lastfm_api_key, proxy_opt) {
+                    if let Ok(tracks) = lfm.recommend(std::slice::from_ref(&seed), 15).await {
+                        if !tracks.is_empty() {
+                            source = "LAST.FM RADIO";
+                            res = Ok(tracks);
+                        }
+                    }
+                }
+            }
+
+            if res.is_err() && settings.enable_musicbrainz {
                 source = "LISTENBRAINZ RADIO";
                 res = match ListenBrainzRecommender::with_proxy(proxy_opt) {
                     Ok(rec) => rec
@@ -806,6 +826,13 @@ impl RiffBoxApp {
                             .changed();
                         changed |= ui
                             .checkbox(
+                                &mut self.settings.enable_promodj,
+                                RichText::new("PromoDJ (русская электроника, 'promodj:запрос')")
+                                    .color(Color32::from_gray(235)),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
                                 &mut self.settings.enable_archive,
                                 RichText::new("Internet Archive / archive.org (концерты, FLAC/MP3)")
                                     .color(Color32::from_gray(235)),
@@ -867,6 +894,24 @@ impl RiffBoxApp {
                                     egui::TextEdit::singleline(&mut self.settings.proxy_url)
                                         .desired_width(ui.available_width())
                                         .hint_text("http://127.0.0.1:port or socks5://..."),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("LAST.FM KEY")
+                                    .font(FontId::new(11.5, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.lastfm_api_key)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("optional free API key for Russian Radio"),
                                 )
                                 .changed()
                             {
@@ -943,6 +988,12 @@ async fn resolve_track_smart(
             }
         } else if mbid.starts_with("bandcamp:") && settings.enable_bandcamp {
             if let Ok(p) = BandcampProvider::new(proxy_opt) {
+                if let Some(s) = p.resolve_with_quality(track, settings.quality).await? {
+                    return Ok(s);
+                }
+            }
+        } else if mbid.starts_with("promodj:") && settings.enable_promodj {
+            if let Ok(p) = PromoDjProvider::new(proxy_opt) {
                 if let Some(s) = p.resolve_with_quality(track, settings.quality).await? {
                     return Ok(s);
                 }
