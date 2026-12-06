@@ -90,12 +90,15 @@ impl TorrentProvider {
             AddTorrent::from_url(source)
         };
 
-        let resp = tokio::time::timeout(Duration::from_secs(12), session.add_torrent(add, Some(opts)))
-            .await
-            .map_err(|_| {
-                RiffBoxError::Metadata("torrent metadata timed out (no peers/DHT)".to_string())
-            })?
-            .map_err(|e| RiffBoxError::Metadata(format!("torrent metadata failed: {e}")))?;
+        let resp = tokio::time::timeout(
+            Duration::from_secs(12),
+            session.add_torrent(add, Some(opts)),
+        )
+        .await
+        .map_err(|_| {
+            RiffBoxError::Metadata("torrent metadata timed out (no peers/DHT)".to_string())
+        })?
+        .map_err(|e| RiffBoxError::Metadata(format!("torrent metadata failed: {e}")))?;
 
         let AddTorrentResponse::ListOnly(list) = resp else {
             return Err(RiffBoxError::Metadata(
