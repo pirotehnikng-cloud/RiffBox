@@ -315,10 +315,7 @@ fn parse_apibay_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
         .into_iter()
         .filter_map(|e| {
             let hash = e.info_hash.trim();
-            if e.id == "0"
-                || hash.is_empty()
-                || hash.chars().all(|c| c == '0')
-            {
+            if e.id == "0" || hash.is_empty() || hash.chars().all(|c| c == '0') {
                 return None;
             }
             let seeders = e.seeders.trim().parse::<u32>().unwrap_or(0);
