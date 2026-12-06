@@ -15,9 +15,9 @@ use riffbox_providers::{
 };
 #[cfg(not(windows))]
 use rodio::{Decoder, OutputStream, Sink};
+use std::collections::{HashMap, HashSet};
 #[cfg(not(windows))]
 use std::io::Cursor;
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
