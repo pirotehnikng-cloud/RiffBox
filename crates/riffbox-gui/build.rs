@@ -1,5 +1,6 @@
 fn main() {
-    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+    #[cfg(windows)]
+    {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../assets/riffbox.ico");
         res.compile()
