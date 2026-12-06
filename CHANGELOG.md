@@ -7,14 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Planned
+- Radio Browser live stations
+
+## [0.9.5] - 2026-12-06
+
 ### Added
 - Persistent torrent library (`torrents.json`), `TOR` quick-view button, and search integration across saved torrents
 - Drag & drop `.torrent` files directly into the RiffBox window
 - Optional `TORZNAB URL` / `TORZNAB KEY` (`torrent:<query>`) and `TORRENT DIR` settings for automated Prowlarr/Jackett/Bitmagnet search
 - Automatic audio cache cleanup on exit (`clear_cache_on_exit` in Settings) and 25-track rolling cache limit (`trim_audio_cache`)
-
-### Planned
-- Radio Browser live stations
 
 ## [0.9.4] - 2026-12-06
 
