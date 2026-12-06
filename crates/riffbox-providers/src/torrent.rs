@@ -376,16 +376,7 @@ async fn search_bitsearch(client: &Client, query: &str) -> Result<Vec<TorznabIte
 fn looks_like_video_release(title: &str) -> bool {
     let lower = title.to_lowercase();
     [
-        ".mkv",
-        ".avi",
-        ".mp4",
-        "web-dl",
-        "webrip",
-        "bdrip",
-        "dvdrip",
-        "hdtv",
-        "1080p",
-        "720p",
+        ".mkv", ".avi", ".mp4", "web-dl", "webrip", "bdrip", "dvdrip", "hdtv", "1080p", "720p",
         "2160p",
     ]
     .iter()
@@ -617,7 +608,9 @@ fn find_first_audio_file(dir: &Path) -> Option<PathBuf> {
                 return Some(found);
             }
         } else if path.to_str().is_some_and(is_audio_file)
-            && std::fs::metadata(&path).map(|m| m.len() > 1024).unwrap_or(false)
+            && std::fs::metadata(&path)
+                .map(|m| m.len() > 1024)
+                .unwrap_or(false)
         {
             return Some(path);
         }
@@ -763,7 +756,8 @@ mod tests {
         assert_eq!(b_items[0].seeders, 43);
         assert!(b_items[0].link.starts_with("magnet:?xt=urn:btih:4EB0AE26"));
 
-        let (artist, title, album) = parse_torrent_track_meta("Алиса/1987 - БлокАда/04 - Воздух.mp3");
+        let (artist, title, album) =
+            parse_torrent_track_meta("Алиса/1987 - БлокАда/04 - Воздух.mp3");
         assert_eq!(artist, "Алиса");
         assert_eq!(title, "Воздух");
         assert_eq!(album.as_deref(), Some("1987 - БлокАда"));
