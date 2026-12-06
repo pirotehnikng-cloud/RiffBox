@@ -169,9 +169,7 @@ impl Recommender for LastFmRecommender {
             .first()
             .map(|t| t.artist.trim())
             .filter(|a| !a.is_empty())
-            .ok_or_else(|| {
-                RiffBoxError::Recommendation("seed artist is required".to_string())
-            })?;
+            .ok_or_else(|| RiffBoxError::Recommendation("seed artist is required".to_string()))?;
 
         let similar = self.similar_artists(artist, 5).await?;
         let mut tracks = Vec::new();
