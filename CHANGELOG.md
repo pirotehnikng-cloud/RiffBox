@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Automatic audio cache cleanup on exit (`clear_cache_on_exit` in Settings) and 25-track rolling cache limit (`trim_audio_cache`)
+
 ### Planned
 - Radio Browser live stations
 

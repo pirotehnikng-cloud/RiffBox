@@ -17,7 +17,7 @@ use riffbox_providers::{
 };
 #[cfg(not(windows))]
 use rodio::{Decoder, OutputStream, Sink};
-use settings::{clear_audio_cache, AppSettings};
+use settings::{clear_audio_cache, trim_audio_cache, AppSettings};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(windows))]
 use std::io::Cursor;
@@ -773,6 +773,7 @@ impl RiffBoxApp {
                     self.busy = false;
                     match result {
                         Ok((stream, bytes)) => {
+                            trim_audio_cache(25);
                             let vol = (self.settings.volume as f32 / 100.0).powi(2);
                             let ext = guess_ext(&stream);
                             self.audio.play(bytes, ext, vol);
@@ -1011,6 +1012,14 @@ impl RiffBoxApp {
                             }
                         });
                         ui.add_space(6.0);
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.clear_cache_on_exit,
+                                RichText::new("Очищать кэш при выходе (не копить треки)")
+                                    .color(Color32::from_gray(235)),
+                            )
+                            .changed();
+                        ui.add_space(4.0);
                         if deck_btn(ui, "CLEAR AUDIO CACHE", false)
                             .on_hover_text("Удалить скачанные треки из временного кэша")
                             .clicked()
@@ -1062,6 +1071,15 @@ impl RiffBoxApp {
         }
         if close_now {
             self.show_settings = false;
+        }
+    }
+}
+
+impl Drop for RiffBoxApp {
+    fn drop(&mut self) {
+        self.audio.stop();
+        if self.settings.clear_cache_on_exit {
+            let _ = clear_audio_cache();
         }
     }
 }

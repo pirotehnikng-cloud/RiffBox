@@ -21,6 +21,7 @@ pub struct AppSettings {
     pub enable_torrent: bool,
     pub enable_local: bool,
     pub local_music_dir: String,
+    pub clear_cache_on_exit: bool,
 }
 
 impl Default for AppSettings {
@@ -55,6 +56,7 @@ impl Default for AppSettings {
             enable_torrent: true,
             enable_local: true,
             local_music_dir: default_music,
+            clear_cache_on_exit: true,
         }
     }
 }
@@ -88,15 +90,55 @@ impl AppSettings {
 
 pub fn clear_audio_cache() -> usize {
     let mut removed = 0;
-    let cache_dir = std::env::temp_dir().join("riffbox").join("cache");
-    if let Ok(entries) = std::fs::read_dir(cache_dir) {
+    let riff_dir = std::env::temp_dir().join("riffbox");
+    let cache_dir = riff_dir.join("cache");
+    if let Ok(entries) = std::fs::read_dir(&cache_dir) {
         for entry in entries.flatten() {
             if std::fs::remove_file(entry.path()).is_ok() {
                 removed += 1;
             }
         }
     }
+    if let Ok(entries) = std::fs::read_dir(&riff_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("playback_") && std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    let torrent_dir = std::env::temp_dir().join("riffbox_torrents");
+    if torrent_dir.exists() && std::fs::remove_dir_all(&torrent_dir).is_ok() {
+        removed += 1;
+    }
     removed
+}
+
+pub fn trim_audio_cache(max_files: usize) {
+    let cache_dir = std::env::temp_dir().join("riffbox").join("cache");
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((modified, e.path()))
+        })
+        .collect();
+
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(t, _)| *t);
+    let to_remove = files.len() - max_files;
+    for (_, path) in files.into_iter().take(to_remove) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +164,7 @@ mod tests {
             enable_torrent: true,
             enable_local: true,
             local_music_dir: String::new(),
+            clear_cache_on_exit: true,
         };
         let json = serde_json::to_string(&s).unwrap();
         let parsed: AppSettings = serde_json::from_str(&json).unwrap();
