@@ -1,4 +1,4 @@
-use riffbox_core::QualityPreset;
+use riffbox_core::{QualityPreset, Track};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -22,6 +22,9 @@ pub struct AppSettings {
     pub enable_local: bool,
     pub local_music_dir: String,
     pub clear_cache_on_exit: bool,
+    pub torznab_url: String,
+    pub torznab_api_key: String,
+    pub torrent_dir: String,
 }
 
 impl Default for AppSettings {
@@ -57,6 +60,9 @@ impl Default for AppSettings {
             enable_local: true,
             local_music_dir: default_music,
             clear_cache_on_exit: true,
+            torznab_url: String::new(),
+            torznab_api_key: String::new(),
+            torrent_dir: String::new(),
         }
     }
 }
@@ -141,6 +147,82 @@ pub fn trim_audio_cache(max_files: usize) {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedTorrent {
+    pub source: String,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TorrentLibrary {
+    pub entries: Vec<SavedTorrent>,
+}
+
+fn torrents_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("riffbox");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("torrents.json")
+}
+
+impl TorrentLibrary {
+    pub fn load() -> Self {
+        let Ok(raw) = std::fs::read_to_string(torrents_path()) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(torrents_path(), json);
+        }
+    }
+
+    pub fn upsert(&mut self, source: String, tracks: Vec<Track>) {
+        if tracks.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.source == source) {
+            existing.tracks = tracks;
+        } else {
+            self.entries.push(SavedTorrent { source, tracks });
+        }
+        self.save();
+    }
+
+    pub fn all_tracks(&self) -> Vec<Track> {
+        self.entries
+            .iter()
+            .flat_map(|e| e.tracks.iter().cloned())
+            .collect()
+    }
+
+    pub fn search(&self, query: &str) -> Vec<Track> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.all_tracks();
+        }
+        self.entries
+            .iter()
+            .flat_map(|e| e.tracks.iter())
+            .filter(|t| {
+                t.title.to_lowercase().contains(&needle)
+                    || t.artist.to_lowercase().contains(&needle)
+                    || t.album
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&needle)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +247,9 @@ mod tests {
             enable_local: true,
             local_music_dir: String::new(),
             clear_cache_on_exit: true,
+            torznab_url: String::new(),
+            torznab_api_key: String::new(),
+            torrent_dir: String::new(),
         };
         let json = serde_json::to_string(&s).unwrap();
         let parsed: AppSettings = serde_json::from_str(&json).unwrap();

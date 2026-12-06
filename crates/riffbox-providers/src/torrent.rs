@@ -1,8 +1,10 @@
 use async_trait::async_trait;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
+use reqwest::{Client, Proxy};
 use riffbox_core::{AudioProvider, AudioStream, QualityPreset, RiffBoxError, Track};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::OnceCell;
 
 static TORRENT_SESSION: OnceCell<Arc<Session>> = OnceCell::const_new();
@@ -38,31 +40,56 @@ fn codec_from_name(name: &str) -> Option<String> {
         .map(str::to_lowercase)
 }
 
-pub fn encode_torrent_mbid(file_idx: usize, magnet: &str) -> String {
-    format!("torrent:{file_idx}:{magnet}")
+pub fn encode_torrent_mbid(file_idx: usize, source: &str) -> String {
+    format!("torrent:{file_idx}:{source}")
 }
 
 pub fn parse_torrent_mbid(mbid: &str) -> Option<(usize, &str)> {
     let rest = mbid.strip_prefix("torrent:")?;
-    let (idx_str, magnet) = rest.split_once(':')?;
+    let (idx_str, source) = rest.split_once(':')?;
     let idx = idx_str.parse::<usize>().ok()?;
-    Some((idx, magnet))
+    Some((idx, source))
 }
 
-/// BitTorrent audio provider powered by `librqbit`.
+#[derive(Debug, Clone)]
+pub struct TorznabItem {
+    pub title: String,
+    pub link: String,
+    pub seeders: u32,
+}
+
+/// BitTorrent audio provider powered by `librqbit` with optional Torznab search.
 #[derive(Default)]
-pub struct TorrentProvider;
+pub struct TorrentProvider {
+    download_dir: Option<PathBuf>,
+}
 
 impl TorrentProvider {
-    pub async fn list_audio_tracks(magnet_or_url: &str) -> Result<Vec<Track>, RiffBoxError> {
+    pub fn with_download_dir(dir: Option<&str>) -> Self {
+        let download_dir = dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        Self { download_dir }
+    }
+
+    pub async fn list_audio_tracks(source: &str) -> Result<Vec<Track>, RiffBoxError> {
         let session = get_session().await?;
         let opts = AddTorrentOptions {
             list_only: true,
             ..Default::default()
         };
 
+        let add = if Path::new(source).is_file() {
+            let bytes = std::fs::read(source)
+                .map_err(|e| RiffBoxError::Metadata(format!("failed to read .torrent: {e}")))?;
+            AddTorrent::from_bytes(bytes)
+        } else {
+            AddTorrent::from_url(source)
+        };
+
         let resp = session
-            .add_torrent(AddTorrent::from_url(magnet_or_url), Some(opts))
+            .add_torrent(add, Some(opts))
             .await
             .map_err(|e| RiffBoxError::Metadata(format!("torrent metadata failed: {e}")))?;
 
@@ -85,7 +112,7 @@ impl TorrentProvider {
                 .to_string();
 
             tracks.push(Track {
-                mbid: Some(encode_torrent_mbid(idx, magnet_or_url)),
+                mbid: Some(encode_torrent_mbid(idx, source)),
                 title,
                 artist: "Torrent".to_string(),
                 album: Some(rel),
@@ -95,6 +122,113 @@ impl TorrentProvider {
 
         Ok(tracks)
     }
+
+    pub async fn search_torznab(
+        base_url: &str,
+        api_key: &str,
+        query: &str,
+        proxy_url: Option<&str>,
+    ) -> Result<Vec<TorznabItem>, RiffBoxError> {
+        let mut builder = Client::builder().timeout(Duration::from_secs(12));
+        if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let proxy = Proxy::all(url).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+            builder = builder.proxy(proxy);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+
+        let mut params = vec![("t", "search"), ("q", query), ("cat", "3000")];
+        if !api_key.trim().is_empty() {
+            params.push(("apikey", api_key.trim()));
+        }
+
+        let resp = client
+            .get(base_url.trim())
+            .query(&params)
+            .send()
+            .await
+            .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(RiffBoxError::Metadata(format!(
+                "Torznab returned HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let xml = resp
+            .text()
+            .await
+            .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+        Ok(parse_torznab_xml(&xml))
+    }
+}
+
+fn parse_torznab_xml(xml: &str) -> Vec<TorznabItem> {
+    let mut items = Vec::new();
+    let mut rest = xml;
+
+    while let Some(start) = rest.find("<item>") {
+        let after = &rest[start + 6..];
+        let Some(end) = after.find("</item>") else {
+            break;
+        };
+        let block = &after[..end];
+        let title = extract_xml_tag(block, "title").unwrap_or_default();
+        let magnet = extract_attr_value(block, "magneturl")
+            .or_else(|| extract_enclosure_url(block))
+            .or_else(|| extract_xml_tag(block, "link"))
+            .unwrap_or_default();
+        let seeders = extract_attr_value(block, "seeders")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+
+        if !magnet.is_empty() {
+            items.push(TorznabItem {
+                title,
+                link: magnet,
+                seeders,
+            });
+        }
+        rest = &after[end + 7..];
+    }
+
+    items.sort_by(|a, b| b.seeders.cmp(&a.seeders));
+    items
+}
+
+fn extract_xml_tag(block: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = block.find(&open)? + open.len();
+    let end = block[start..].find(&close)?;
+    let raw = block[start..start + end].trim();
+    let clean = raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(raw)
+        .replace("&amp;", "&");
+    Some(clean)
+}
+
+fn extract_attr_value(block: &str, attr_name: &str) -> Option<String> {
+    let needle = format!("name=\"{attr_name}\"");
+    let pos = block.find(&needle)?;
+    let slice = &block[pos..];
+    let val_key = "value=\"";
+    let v_start = slice.find(val_key)? + val_key.len();
+    let v_end = slice[v_start..].find('"')?;
+    Some(slice[v_start..v_start + v_end].replace("&amp;", "&"))
+}
+
+fn extract_enclosure_url(block: &str) -> Option<String> {
+    let pos = block.find("<enclosure")?;
+    let slice = &block[pos..];
+    let key = "url=\"";
+    let start = slice.find(key)? + key.len();
+    let end = slice[start..].find('"')?;
+    Some(slice[start..start + end].replace("&amp;", "&"))
 }
 
 fn find_first_audio_file(dir: &Path) -> Option<PathBuf> {
@@ -127,12 +261,13 @@ impl AudioProvider for TorrentProvider {
         track: &Track,
         _quality: QualityPreset,
     ) -> Result<Option<AudioStream>, RiffBoxError> {
-        let Some((file_idx, magnet)) = track.mbid.as_deref().and_then(parse_torrent_mbid) else {
+        let Some((file_idx, source)) = track.mbid.as_deref().and_then(parse_torrent_mbid) else {
             return Ok(None);
         };
 
         let session = get_session().await?;
-        let out_dir = torrent_root_dir().join(format!("file_{file_idx}"));
+        let base_dir = self.download_dir.clone().unwrap_or_else(torrent_root_dir);
+        let out_dir = base_dir.join(format!("file_{file_idx}"));
         let _ = std::fs::create_dir_all(&out_dir);
 
         let opts = AddTorrentOptions {
@@ -142,8 +277,16 @@ impl AudioProvider for TorrentProvider {
             ..Default::default()
         };
 
+        let add = if Path::new(source).is_file() {
+            let bytes = std::fs::read(source)
+                .map_err(|e| RiffBoxError::Provider(format!("failed to read .torrent: {e}")))?;
+            AddTorrent::from_bytes(bytes)
+        } else {
+            AddTorrent::from_url(source)
+        };
+
         let resp = session
-            .add_torrent(AddTorrent::from_url(magnet), Some(opts))
+            .add_torrent(add, Some(opts))
             .await
             .map_err(|e| RiffBoxError::Provider(format!("torrent add failed: {e}")))?;
 
@@ -182,5 +325,28 @@ mod tests {
         let (idx, magnet) = parse_torrent_mbid(&encoded).unwrap();
         assert_eq!(idx, 4);
         assert_eq!(magnet, "magnet:?xt=urn:btih:abc");
+    }
+
+    #[test]
+    fn parses_torznab_xml_and_sorts_by_seeders() {
+        let xml = r#"
+        <rss><channel>
+            <item>
+                <title>Album MP3</title>
+                <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:111&amp;dn=mp3" />
+                <torznab:attr name="seeders" value="5" />
+            </item>
+            <item>
+                <title>Album FLAC</title>
+                <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:222" />
+                <torznab:attr name="seeders" value="42" />
+            </item>
+        </channel></rss>
+        "#;
+        let items = parse_torznab_xml(xml);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Album FLAC");
+        assert_eq!(items[0].seeders, 42);
+        assert_eq!(items[1].link, "magnet:?xt=urn:btih:111&dn=mp3");
     }
 }

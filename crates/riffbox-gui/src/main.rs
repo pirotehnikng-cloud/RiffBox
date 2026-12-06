@@ -17,7 +17,7 @@ use riffbox_providers::{
 };
 #[cfg(not(windows))]
 use rodio::{Decoder, OutputStream, Sink};
-use settings::{clear_audio_cache, trim_audio_cache, AppSettings};
+use settings::{clear_audio_cache, trim_audio_cache, AppSettings, TorrentLibrary};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(windows))]
 use std::io::Cursor;
@@ -251,6 +251,11 @@ enum AppEvent {
         label: String,
         tracks: Result<Vec<Track>, String>,
     },
+    TorrentLoaded {
+        source: String,
+        label: String,
+        tracks: Result<Vec<Track>, String>,
+    },
     AudioReady {
         index: usize,
         track: Track,
@@ -278,6 +283,7 @@ struct RiffBoxApp {
     rx: Receiver<AppEvent>,
     query: String,
     settings: AppSettings,
+    torrent_lib: TorrentLibrary,
     show_settings: bool,
     playlist: Vec<Track>,
     selected: Option<usize>,
@@ -317,6 +323,7 @@ impl RiffBoxApp {
             rx,
             query: "Dire Straits".to_string(),
             settings,
+            torrent_lib: TorrentLibrary::load(),
             show_settings: false,
             playlist: Vec::new(),
             selected: None,
@@ -345,6 +352,7 @@ impl RiffBoxApp {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let settings = self.settings.clone();
+        let saved_torrents = self.torrent_lib.search(&query);
 
         self.rt.spawn(async move {
             let proxy_opt =
@@ -353,14 +361,53 @@ impl RiffBoxApp {
             let mut res: Result<Vec<Track>, String> =
                 Err("No metadata source enabled in Settings".to_string());
 
-            if query.starts_with("magnet:") {
+            if query.starts_with("magnet:") || query.to_lowercase().ends_with(".torrent") {
                 if settings.enable_torrent {
-                    source = "TORRENT";
-                    res = TorrentProvider::list_audio_tracks(&query)
+                    let tracks = TorrentProvider::list_audio_tracks(&query)
                         .await
                         .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::TorrentLoaded {
+                        source: query.clone(),
+                        label: format!("TORRENT: {query}"),
+                        tracks,
+                    });
+                    ctx.request_repaint();
+                    return;
                 } else {
                     res = Err("BitTorrent source is disabled in Settings".to_string());
+                }
+            } else if let Some(q) = query.strip_prefix("torrent:") {
+                if !settings.enable_torrent {
+                    res = Err("BitTorrent source is disabled in Settings".to_string());
+                } else if settings.torznab_url.trim().is_empty() {
+                    res = Err("Set TORZNAB URL in Settings or paste magnet: link".to_string());
+                } else {
+                    match TorrentProvider::search_torznab(
+                        &settings.torznab_url,
+                        &settings.torznab_api_key,
+                        q.trim(),
+                        proxy_opt,
+                    )
+                    .await
+                    {
+                        Ok(items) => {
+                            if let Some(best) = items.into_iter().next() {
+                                let tracks = TorrentProvider::list_audio_tracks(&best.link)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = tx.send(AppEvent::TorrentLoaded {
+                                    source: best.link,
+                                    label: format!("TORZNAB: {}", best.title),
+                                    tracks,
+                                });
+                                ctx.request_repaint();
+                                return;
+                            } else {
+                                res = Err(format!("No Torznab results for '{}'", q.trim()));
+                            }
+                        }
+                        Err(e) => res = Err(e.to_string()),
+                    }
                 }
             } else if let Some(q) = query.strip_prefix("audius:") {
                 source = "AUDIUS";
@@ -454,6 +501,20 @@ impl RiffBoxApp {
                                 source = "LOCAL";
                                 res = Ok(local_tracks);
                             }
+                        }
+                    }
+                }
+                if settings.enable_torrent && !saved_torrents.is_empty() {
+                    let mut tor = saved_torrents;
+                    tor.truncate(10);
+                    match res {
+                        Ok(mut online) => {
+                            tor.append(&mut online);
+                            res = Ok(tor);
+                        }
+                        Err(_) => {
+                            source = "TORRENTS";
+                            res = Ok(tor);
                         }
                     }
                 }
@@ -713,6 +774,28 @@ impl RiffBoxApp {
         }
     }
 
+    fn spawn_open_torrent(&mut self, ctx: &egui::Context, source: String) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status_line = format!("OPENING TORRENT: {source}...");
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.rt.spawn(async move {
+            let tracks = TorrentProvider::list_audio_tracks(&source)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::TorrentLoaded {
+                source: source.clone(),
+                label: format!("TORRENT: {source}"),
+                tracks,
+            });
+            ctx.request_repaint();
+        });
+    }
+
     fn spawn_download_ytdlp(&mut self, ctx: &egui::Context) {
         if self.busy {
             return;
@@ -761,6 +844,31 @@ impl RiffBoxApp {
                         }
                         Err(err) => {
                             self.autoplay_after_load = false;
+                            self.status_line = format!("ERROR: {err}");
+                        }
+                    }
+                }
+                AppEvent::TorrentLoaded {
+                    source,
+                    label,
+                    tracks,
+                } => {
+                    self.busy = false;
+                    self.prefetch_cache.clear();
+                    self.prefetching.clear();
+                    self.played_indices.clear();
+                    match tracks {
+                        Ok(list) => {
+                            let count = list.len();
+                            self.torrent_lib.upsert(source, list.clone());
+                            self.playlist = list;
+                            self.selected = if count > 0 { Some(0) } else { None };
+                            self.status_line = format!("{label} ({count} TRACKS, SAVED)");
+                            if count > 0 {
+                                self.schedule_prefetch(ctx, 0, 3);
+                            }
+                        }
+                        Err(err) => {
                             self.status_line = format!("ERROR: {err}");
                         }
                     }
@@ -1012,6 +1120,60 @@ impl RiffBoxApp {
                             }
                         });
                         ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("TORRENT DIR")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.torrent_dir)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("optional permanent folder for FLAC/MP3"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("TORZNAB URL")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.torznab_url)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("Prowlarr/Jackett/Bitmagnet API URL"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("TORZNAB KEY")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.torznab_api_key)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("optional Torznab API key"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(6.0);
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.clear_cache_on_exit,
@@ -1144,7 +1306,9 @@ fn build_providers(settings: &AppSettings, proxy_opt: Option<&str>) -> Vec<Box<d
         )));
     }
     if settings.enable_torrent {
-        providers.push(Box::new(TorrentProvider));
+        providers.push(Box::new(TorrentProvider::with_download_dir(Some(
+            &settings.torrent_dir,
+        ))));
     }
     if settings.enable_ytdlp {
         providers.push(Box::new(YtDlpProvider::with_proxy(proxy_opt)));
@@ -1308,6 +1472,22 @@ impl eframe::App for RiffBoxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
         self.draw_settings_window(ctx);
+
+        let dropped_torrent = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.as_ref())
+                .find(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+                })
+                .map(|p| p.to_string_lossy().into_owned())
+        });
+        if let Some(path) = dropped_torrent {
+            self.spawn_open_torrent(ctx, path);
+        }
 
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32();
@@ -1562,6 +1742,20 @@ impl eframe::App for RiffBoxApp {
                                 .clicked()
                             {
                                 self.spawn_radio(ctx);
+                            }
+
+                            if deck_btn(ui, "TOR", false)
+                                .on_hover_text("Показать сохранённые торренты")
+                                .clicked()
+                            {
+                                self.prefetch_cache.clear();
+                                self.prefetching.clear();
+                                self.played_indices.clear();
+                                let saved = self.torrent_lib.all_tracks();
+                                let count = saved.len();
+                                self.playlist = saved;
+                                self.selected = if count > 0 { Some(0) } else { None };
+                                self.status_line = format!("SAVED TORRENTS ({count} TRACKS)");
                             }
 
                             ui.with_layout(
