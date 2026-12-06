@@ -379,34 +379,18 @@ impl RiffBoxApp {
             } else if let Some(q) = query.strip_prefix("torrent:") {
                 if !settings.enable_torrent {
                     res = Err("BitTorrent source is disabled in Settings".to_string());
-                } else if settings.torznab_url.trim().is_empty() {
-                    res = Err("Set TORZNAB URL in Settings or paste magnet: link".to_string());
                 } else {
-                    match TorrentProvider::search_torznab(
-                        &settings.torznab_url,
-                        &settings.torznab_api_key,
-                        q.trim(),
-                        proxy_opt,
-                    )
-                    .await
-                    {
-                        Ok(items) => {
-                            if let Some(best) = items.into_iter().next() {
-                                let tracks = TorrentProvider::list_audio_tracks(&best.link)
-                                    .await
-                                    .map_err(|e| e.to_string());
-                                let _ = tx.send(AppEvent::TorrentLoaded {
-                                    source: best.link,
-                                    label: format!("TORZNAB: {}", best.title),
-                                    tracks,
-                                });
-                                ctx.request_repaint();
-                                return;
-                            } else {
-                                res = Err(format!("No Torznab results for '{}'", q.trim()));
-                            }
+                    match search_best_torrent(&settings, q.trim(), proxy_opt).await {
+                        Ok((tor_src, label, tracks)) => {
+                            let _ = tx.send(AppEvent::TorrentLoaded {
+                                source: tor_src,
+                                label,
+                                tracks: Ok(tracks),
+                            });
+                            ctx.request_repaint();
+                            return;
                         }
-                        Err(e) => res = Err(e.to_string()),
+                        Err(e) => res = Err(e),
                     }
                 }
             } else if let Some(q) = query.strip_prefix("audius:") {
@@ -437,6 +421,19 @@ impl RiffBoxApp {
                     Err(e) => Err(e.to_string()),
                 };
             } else {
+                if settings.enable_torrent && settings.prefer_torrent {
+                    if let Ok((tor_src, label, tracks)) =
+                        search_best_torrent(&settings, &query, proxy_opt).await
+                    {
+                        let _ = tx.send(AppEvent::TorrentLoaded {
+                            source: tor_src,
+                            label,
+                            tracks: Ok(tracks),
+                        });
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
                 if settings.enable_musicbrainz {
                     source = "MUSICBRAINZ";
                     res = match MusicBrainzCatalog::with_proxy(proxy_opt) {
@@ -486,6 +483,19 @@ impl RiffBoxApp {
                                 res = Ok(tracks);
                             }
                         }
+                    }
+                }
+                if res.is_err() && settings.enable_torrent && !settings.prefer_torrent {
+                    if let Ok((tor_src, label, tracks)) =
+                        search_best_torrent(&settings, &query, proxy_opt).await
+                    {
+                        let _ = tx.send(AppEvent::TorrentLoaded {
+                            source: tor_src,
+                            label,
+                            tracks: Ok(tracks),
+                        });
+                        ctx.request_repaint();
+                        return;
                     }
                 }
                 if settings.enable_local && !settings.local_music_dir.trim().is_empty() {
@@ -1049,10 +1059,19 @@ impl RiffBoxApp {
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_torrent,
-                                RichText::new("BitTorrent / librqbit (magnet-ссылки, FLAC / 320k)")
+                                RichText::new("BitTorrent / librqbit (автопоиск + magnet/.torrent, FLAC / 320k)")
                                     .color(Color32::from_gray(235)),
                             )
                             .changed();
+                        if self.settings.enable_torrent {
+                            changed |= ui
+                                .checkbox(
+                                    &mut self.settings.prefer_torrent,
+                                    RichText::new("  Искать торренты первыми (встроенный поиск без Torznab)")
+                                        .color(Color32::from_gray(215)),
+                                )
+                                .changed();
+                        }
 
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -1941,6 +1960,59 @@ impl eframe::App for RiffBoxApp {
                     });
             });
     }
+}
+
+async fn search_best_torrent(
+    settings: &AppSettings,
+    query: &str,
+    proxy_opt: Option<&str>,
+) -> Result<(String, String, Vec<Track>), String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err("Empty torrent search query".to_string());
+    }
+
+    let mut items = Vec::new();
+    let mut torznab_err = None;
+    if !settings.torznab_url.trim().is_empty() {
+        match TorrentProvider::search_torznab(
+            &settings.torznab_url,
+            &settings.torznab_api_key,
+            trimmed,
+            proxy_opt,
+        )
+        .await
+        {
+            Ok(found) => items = found,
+            Err(e) => torznab_err = Some(e.to_string()),
+        }
+    }
+
+    if items.is_empty() {
+        items = TorrentProvider::search_public(trimmed, proxy_opt)
+            .await
+            .map_err(|e| match torznab_err {
+                Some(te) => format!("Torznab: {te}; Public: {e}"),
+                None => e.to_string(),
+            })?;
+    }
+
+    let mut last_err = None;
+    for item in items.into_iter().take(3) {
+        match TorrentProvider::list_audio_tracks(&item.link).await {
+            Ok(tracks) if !tracks.is_empty() => {
+                return Ok((
+                    item.link,
+                    format!("TORRENT: {} ({} seeds)", item.title, item.seeders),
+                    tracks,
+                ));
+            }
+            Ok(_) => last_err = Some(format!("No audio files in '{}'", item.title)),
+            Err(e) => last_err = Some(e.to_string()),
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| format!("No torrent results for '{trimmed}'")))
 }
 
 fn main() -> eframe::Result<()> {

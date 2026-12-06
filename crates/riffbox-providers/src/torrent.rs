@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
 use reqwest::{Client, Proxy};
 use riffbox_core::{AudioProvider, AudioStream, QualityPreset, RiffBoxError, Track};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -129,14 +130,7 @@ impl TorrentProvider {
         query: &str,
         proxy_url: Option<&str>,
     ) -> Result<Vec<TorznabItem>, RiffBoxError> {
-        let mut builder = Client::builder().timeout(Duration::from_secs(12));
-        if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-            let proxy = Proxy::all(url).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
-            builder = builder.proxy(proxy);
-        }
-        let client = builder
-            .build()
-            .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+        let client = build_http_client(proxy_url)?;
 
         let mut params = vec![("t", "search"), ("q", query), ("cat", "3000")];
         if !api_key.trim().is_empty() {
@@ -163,6 +157,205 @@ impl TorrentProvider {
             .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
         Ok(parse_torznab_xml(&xml))
     }
+
+    /// Searches public audio torrent indexes (Knaben DHT/meta-index with APIBay fallback)
+    /// without requiring a local Torznab server.
+    pub async fn search_public(
+        query: &str,
+        proxy_url: Option<&str>,
+    ) -> Result<Vec<TorznabItem>, RiffBoxError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = build_http_client(proxy_url)?;
+
+        let knaben_res = search_knaben(&client, trimmed).await;
+        if let Ok(items) = &knaben_res {
+            if !items.is_empty() {
+                return Ok(items.clone());
+            }
+        }
+
+        match search_apibay(&client, trimmed).await {
+            Ok(items) => Ok(items),
+            Err(apibay_err) => match knaben_res {
+                Ok(empty) => Ok(empty),
+                Err(knaben_err) => Err(RiffBoxError::Metadata(format!(
+                    "Public torrent search failed (Knaben: {knaben_err}; APIBay: {apibay_err})"
+                ))),
+            },
+        }
+    }
+}
+
+fn build_http_client(proxy_url: Option<&str>) -> Result<Client, RiffBoxError> {
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent("RiffBox/0.9");
+    if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let proxy = Proxy::all(url).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+        builder = builder.proxy(proxy);
+    }
+    builder
+        .build()
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct KnabenResponse {
+    #[serde(default)]
+    hits: Vec<KnabenHit>,
+}
+
+#[derive(Deserialize)]
+struct KnabenHit {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    hash: String,
+    #[serde(rename = "magnetUrl", default)]
+    magnet_url: String,
+    #[serde(default)]
+    seeders: u32,
+}
+
+#[derive(Deserialize)]
+struct ApibayEntry {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    info_hash: String,
+    #[serde(default)]
+    seeders: String,
+}
+
+async fn search_knaben(client: &Client, query: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
+    let body = serde_json::json!({
+        "query": query,
+        "categories": [1000000],
+        "order_by": "seeders",
+        "order_direction": "desc",
+        "size": 10
+    });
+    let resp = client
+        .post("https://api.knaben.org/v1")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+
+    if !resp.status().is_success() {
+        return Err(RiffBoxError::Metadata(format!(
+            "Knaben returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    parse_knaben_json(&text)
+}
+
+async fn search_apibay(client: &Client, query: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
+    let resp = client
+        .get("https://apibay.org/q.php")
+        .query(&[("q", query), ("cat", "100")])
+        .send()
+        .await
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+
+    if !resp.status().is_success() {
+        return Err(RiffBoxError::Metadata(format!(
+            "APIBay returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    parse_apibay_json(&text)
+}
+
+fn parse_knaben_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
+    let parsed: KnabenResponse =
+        serde_json::from_str(json).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    let mut items: Vec<TorznabItem> = parsed
+        .hits
+        .into_iter()
+        .filter_map(|hit| {
+            let link = if !hit.magnet_url.trim().is_empty() {
+                hit.magnet_url
+            } else if !hit.hash.trim().is_empty() {
+                build_magnet(hit.hash.trim(), &hit.title)
+            } else {
+                return None;
+            };
+            Some(TorznabItem {
+                title: hit.title,
+                link,
+                seeders: hit.seeders,
+            })
+        })
+        .collect();
+    items.sort_by_key(|a| std::cmp::Reverse(a.seeders));
+    Ok(items)
+}
+
+fn parse_apibay_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
+    let entries: Vec<ApibayEntry> =
+        serde_json::from_str(json).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    let mut items: Vec<TorznabItem> = entries
+        .into_iter()
+        .filter_map(|e| {
+            let hash = e.info_hash.trim();
+            if e.id == "0"
+                || hash.is_empty()
+                || hash.chars().all(|c| c == '0')
+            {
+                return None;
+            }
+            let seeders = e.seeders.trim().parse::<u32>().unwrap_or(0);
+            Some(TorznabItem {
+                link: build_magnet(hash, &e.name),
+                title: e.name,
+                seeders,
+            })
+        })
+        .collect();
+    items.sort_by_key(|a| std::cmp::Reverse(a.seeders));
+    Ok(items)
+}
+
+fn build_magnet(info_hash: &str, name: &str) -> String {
+    let dn = percent_encode_component(name);
+    format!(
+        "magnet:?xt=urn:btih:{info_hash}&dn={dn}\
+         &tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce\
+         &tr=udp%3A%2F%2Fopen.stealth.si%3A80%2Fannounce\
+         &tr=udp%3A%2F%2Ftracker.torrent.eu.org%3A451%2Fannounce\
+         &tr=udp%3A%2F%2Ftracker.openbittorrent.com%3A6969%2Fannounce"
+    )
+}
+
+fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 fn parse_torznab_xml(xml: &str) -> Vec<TorznabItem> {
@@ -348,5 +541,29 @@ mod tests {
         assert_eq!(items[0].title, "Album FLAC");
         assert_eq!(items[0].seeders, 42);
         assert_eq!(items[1].link, "magnet:?xt=urn:btih:111&dn=mp3");
+    }
+
+    #[test]
+    fn parses_knaben_and_apibay_json() {
+        let knaben = r#"{
+            "hits": [
+                {"title": "Low", "hash": "AAA", "magnetUrl": "", "seeders": 3},
+                {"title": "High", "hash": "BBB", "magnetUrl": "magnet:?xt=urn:btih:BBB", "seeders": 99}
+            ]
+        }"#;
+        let k_items = parse_knaben_json(knaben).unwrap();
+        assert_eq!(k_items.len(), 2);
+        assert_eq!(k_items[0].title, "High");
+        assert!(k_items[1].link.starts_with("magnet:?xt=urn:btih:AAA"));
+
+        let apibay = r#"[
+            {"id": "0", "name": "No results returned", "info_hash": "0000000000000000000000000000000000000000", "seeders": "0"},
+            {"id": "123", "name": "Daft Punk FLAC", "info_hash": "DEADBEEF", "seeders": "25"}
+        ]"#;
+        let a_items = parse_apibay_json(apibay).unwrap();
+        assert_eq!(a_items.len(), 1);
+        assert_eq!(a_items[0].title, "Daft Punk FLAC");
+        assert_eq!(a_items[0].seeders, 25);
+        assert!(a_items[0].link.contains("Daft+Punk+FLAC"));
     }
 }

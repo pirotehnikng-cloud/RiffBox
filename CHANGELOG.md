@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Radio Browser live stations
 
+## [0.9.6] - 2026-12-06
+
+### Added
+- Built-in public audio torrent search (`TorrentProvider::search_public` using Knaben and APIBay JSON APIs) requiring no local Prowlarr/Jackett/Bitmagnet installation or manual links
+- `prefer_torrent` setting ("Искать торренты первыми") and automatic fallback to public torrent search when other metadata sources fail or are disabled
+
 ## [0.9.5] - 2026-12-06
 
 ### Added
