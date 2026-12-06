@@ -6,24 +6,40 @@ use windows::Media::Playback::{MediaPlaybackState, MediaPlayer};
 
 pub struct WinAudioPlayer {
     player: MediaPlayer,
-    temp_file: PathBuf,
+    temp_dir: PathBuf,
+    counter: u64,
+    last_file: Option<PathBuf>,
+    has_started: bool,
 }
 
 impl WinAudioPlayer {
     pub fn new() -> Result<Self, String> {
         let player = MediaPlayer::new().map_err(|e| format!("MediaPlayer init failed: {e}"))?;
-        let dir = std::env::temp_dir().join("riffbox");
-        let _ = std::fs::create_dir_all(&dir);
+        let temp_dir = std::env::temp_dir().join("riffbox");
+        let _ = std::fs::create_dir_all(&temp_dir);
         Ok(Self {
             player,
-            temp_file: dir.join("playback_buf.bin"),
+            temp_dir,
+            counter: 0,
+            last_file: None,
+            has_started: false,
         })
     }
 
     pub fn play_bytes(&mut self, bytes: &[u8], ext: &str, volume: f32) -> Result<(), String> {
         let _ = self.player.Pause();
-        let file_path = self.temp_file.with_extension(ext);
+        let _ = self.player.SetSource(None);
+        self.has_started = false;
+
+        self.counter = self.counter.wrapping_add(1);
+        let file_path = self
+            .temp_dir
+            .join(format!("playback_{}.{}", self.counter, ext));
         std::fs::write(&file_path, bytes).map_err(|e| format!("write audio buffer failed: {e}"))?;
+
+        if let Some(old) = self.last_file.replace(file_path.clone()) {
+            let _ = std::fs::remove_file(old);
+        }
 
         let abs = std::fs::canonicalize(&file_path).unwrap_or(file_path);
         let path_str = abs.to_string_lossy().replace('\\', "/");
@@ -52,7 +68,8 @@ impl WinAudioPlayer {
         let _ = self.player.Play();
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
+        self.has_started = false;
         let _ = self.player.Pause();
         let _ = self.player.SetSource(None);
     }
@@ -61,13 +78,17 @@ impl WinAudioPlayer {
         let _ = self.player.SetVolume(volume.clamp(0.0, 1.0) as f64);
     }
 
-    pub fn is_finished(&self) -> bool {
+    pub fn is_finished(&mut self) -> bool {
         let Ok(session) = self.player.PlaybackSession() else {
             return false;
         };
         let Ok(state) = session.PlaybackState() else {
             return false;
         };
-        matches!(state, MediaPlaybackState::None | MediaPlaybackState::Paused)
+        if state == MediaPlaybackState::Playing {
+            self.has_started = true;
+            return false;
+        }
+        self.has_started && matches!(state, MediaPlaybackState::None | MediaPlaybackState::Paused)
     }
 }

@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.5.1] - 2026-12-06
+
+### Fixed
+- Use unique rotating filenames (`playback_<n>.<ext>`) in `WinAudioPlayer` to prevent Windows file-lock errors (`os error 32`) when switching tracks
+- Track `has_started` in `WinAudioPlayer::is_finished()` so tracks never auto-skip while `MediaPlayer` is still opening
+
 ## [0.5.0] - 2026-12-06
 
 ### Added
