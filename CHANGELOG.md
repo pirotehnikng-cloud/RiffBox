@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.7.0] - 2026-12-06
+
+### Added
+- `SETTINGS` button and modal window with **Audio/Metadata Sources** toggles (`MusicBrainz`, `Deezer`, `yt-dlp`, `BitTorrent`), **Proxy** configuration, **Cache management**, and **About** section
+- Persistent settings (`riffbox_settings.json`) saving volume, bitrate preset, proxy, and enabled sources across restarts
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

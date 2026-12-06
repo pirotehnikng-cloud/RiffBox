@@ -1,0 +1,96 @@
+use riffbox_core::QualityPreset;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub proxy_url: String,
+    pub volume: u8,
+    pub quality: QualityPreset,
+    pub enable_musicbrainz: bool,
+    pub enable_deezer: bool,
+    pub enable_ytdlp: bool,
+    pub enable_torrent: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let default_proxy = std::env::var("HTTPS_PROXY")
+            .or_else(|_| std::env::var("HTTP_PROXY"))
+            .unwrap_or_default();
+
+        Self {
+            proxy_url: default_proxy,
+            volume: 80,
+            quality: QualityPreset::Best,
+            enable_musicbrainz: true,
+            enable_deezer: true,
+            enable_ytdlp: true,
+            enable_torrent: true,
+        }
+    }
+}
+
+fn settings_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("riffbox");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("settings.json")
+}
+
+impl AppSettings {
+    pub fn load() -> Self {
+        let path = settings_path();
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let path = settings_path();
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
+
+pub fn clear_audio_cache() -> usize {
+    let mut removed = 0;
+    let cache_dir = std::env::temp_dir().join("riffbox").join("cache");
+    if let Ok(entries) = std::fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            if std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_settings_json() {
+        let s = AppSettings {
+            proxy_url: "http://127.0.0.1:8080".to_string(),
+            volume: 65,
+            quality: QualityPreset::High320,
+            enable_musicbrainz: true,
+            enable_deezer: false,
+            enable_ytdlp: true,
+            enable_torrent: true,
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.volume, 65);
+        assert!(!parsed.enable_deezer);
+        assert_eq!(parsed.quality, QualityPreset::High320);
+    }
+}
