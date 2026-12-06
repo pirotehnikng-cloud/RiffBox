@@ -19,6 +19,8 @@ const EMBEDDED_YTDLP: Option<&[u8]> = None;
 pub struct YtDlpProvider {
     binary: String,
     proxy_url: Option<String>,
+    search_prefix: &'static str,
+    provider_label: &'static str,
 }
 
 impl Default for YtDlpProvider {
@@ -32,10 +34,24 @@ impl YtDlpProvider {
         Self {
             binary: binary.into(),
             proxy_url: None,
+            search_prefix: "ytsearch3",
+            provider_label: "yt-dlp",
         }
     }
 
     pub fn with_proxy(proxy_url: Option<&str>) -> Self {
+        Self::with_source(proxy_url, "ytsearch3", "yt-dlp")
+    }
+
+    pub fn soundcloud(proxy_url: Option<&str>) -> Self {
+        Self::with_source(proxy_url, "scsearch3", "soundcloud")
+    }
+
+    fn with_source(
+        proxy_url: Option<&str>,
+        search_prefix: &'static str,
+        provider_label: &'static str,
+    ) -> Self {
         let local = ytdlp_install_path();
         let binary = if local.exists() {
             local.to_string_lossy().into_owned()
@@ -50,6 +66,8 @@ impl YtDlpProvider {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            search_prefix,
+            provider_label,
         }
     }
 }
@@ -234,7 +252,7 @@ fn select_best_candidate(lines: &str, target_duration: Option<u32>) -> Option<Au
 #[async_trait]
 impl AudioProvider for YtDlpProvider {
     fn name(&self) -> &'static str {
-        "yt-dlp"
+        self.provider_label
     }
 
     async fn resolve(&self, track: &Track) -> Result<Option<AudioStream>, RiffBoxError> {
@@ -246,7 +264,7 @@ impl AudioProvider for YtDlpProvider {
         track: &Track,
         quality: QualityPreset,
     ) -> Result<Option<AudioStream>, RiffBoxError> {
-        let search_query = format!("ytsearch3:{} - {}", track.artist, track.title);
+        let search_query = format!("{}:{} - {}", self.search_prefix, track.artist, track.title);
         let fmt = format_selector(quality);
         let mut args = vec![
             "--dump-json".to_string(),
@@ -333,7 +351,7 @@ impl AudioProvider for YtDlpProvider {
         }
 
         Ok(Some(AudioStream {
-            provider: "yt-dlp".to_string(),
+            provider: self.provider_label.to_string(),
             uri: format!("file://{file_path}"),
             codec: candidate.codec,
             bitrate_kbps: candidate.bitrate_kbps,

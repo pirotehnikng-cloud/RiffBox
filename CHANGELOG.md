@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.8.0] - 2026-12-06
+
+### Added
+- Separate, resizable native OS window for **Settings** (`show_viewport_immediate`) that can be moved outside the player window
+- `ArchiveProvider` (`archive.org`) for open-catalog audio search and FLAC/MP3/OGG playback
+- `SoundCloud` (`scsearch3` via `yt-dlp`) audio provider and separate source toggles in Settings
+
 ## [0.7.0] - 2026-12-06
 
 ### Added

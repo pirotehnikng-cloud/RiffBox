@@ -11,7 +11,7 @@ use riffbox_core::{
     AudioProvider, AudioStream, MetadataCatalog, ProviderChain, QualityPreset, Recommender, Track,
 };
 use riffbox_providers::{
-    download_ytdlp, is_ytdlp_available, DeezerProvider, ListenBrainzRecommender,
+    download_ytdlp, is_ytdlp_available, ArchiveProvider, DeezerProvider, ListenBrainzRecommender,
     MusicBrainzCatalog, TorrentProvider, YtDlpProvider,
 };
 #[cfg(not(windows))]
@@ -379,6 +379,16 @@ impl RiffBoxApp {
                         }
                     }
                 }
+                if res.is_err() && settings.enable_archive {
+                    if let Ok(archive) = ArchiveProvider::new(proxy_opt) {
+                        if let Ok(tracks) = archive.search_tracks(&query, 15).await {
+                            if !tracks.is_empty() {
+                                source = "ARCHIVE.ORG";
+                                res = Ok(tracks);
+                            }
+                        }
+                    }
+                }
             }
 
             let _ = tx.send(AppEvent::TracksLoaded {
@@ -661,121 +671,154 @@ impl RiffBoxApp {
         if !self.show_settings {
             return;
         }
-        let mut open = self.show_settings;
         let mut changed = false;
+        let mut close_now = false;
+        let mut clear_cache_clicked = false;
 
-        egui::Window::new("RiffBox Settings")
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .default_width(380.0)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("ИСТОЧНИКИ (SOURCES)")
-                        .font(FontId::new(12.0, FontFamily::Monospace))
-                        .strong()
-                        .color(AMBER),
-                );
-                ui.add_space(4.0);
-                changed |= ui
-                    .checkbox(
-                        &mut self.settings.enable_musicbrainz,
-                        "MusicBrainz / ListenBrainz (каталог и радио)",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.settings.enable_deezer,
-                        "Deezer (поиск, радио и резервное превью)",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.settings.enable_ytdlp,
-                        "YouTube / SoundCloud через yt-dlp (полные треки)",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.settings.enable_torrent,
-                        "BitTorrent / librqbit (magnet-ссылки, FLAC / 320k)",
-                    )
-                    .changed();
+        let viewport_id = egui::ViewportId::from_hash_of("riffbox_settings");
+        let builder = egui::ViewportBuilder::default()
+            .with_title("RiffBox — Settings")
+            .with_inner_size([440.0, 460.0])
+            .with_min_inner_size([340.0, 320.0])
+            .with_resizable(true);
 
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(4.0);
+        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                close_now = true;
+            }
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::none()
+                        .fill(CHASSIS_BG)
+                        .inner_margin(egui::Margin::same(12.0)),
+                )
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.label(
+                            RichText::new("ИСТОЧНИКИ (SOURCES)")
+                                .font(FontId::new(12.0, FontFamily::Monospace))
+                                .strong()
+                                .color(AMBER),
+                        );
+                        ui.add_space(4.0);
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.enable_musicbrainz,
+                                "MusicBrainz / ListenBrainz (каталог и радио)",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.enable_deezer,
+                                "Deezer (поиск, радио и резервное превью)",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.enable_ytdlp,
+                                "YouTube через yt-dlp (полные треки)",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.enable_soundcloud,
+                                "SoundCloud через yt-dlp (инди, ремиксы, MP3)",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.enable_archive,
+                                "Internet Archive / archive.org (концерты, FLAC/MP3)",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.enable_torrent,
+                                "BitTorrent / librqbit (magnet-ссылки, FLAC / 320k)",
+                            )
+                            .changed();
 
-                ui.label(
-                    RichText::new("СЕТЬ И КЭШ (NETWORK & CACHE)")
-                        .font(FontId::new(12.0, FontFamily::Monospace))
-                        .strong()
-                        .color(AMBER),
-                );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("PROXY")
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        ui.label(
+                            RichText::new("СЕТЬ И КЭШ (NETWORK & CACHE)")
+                                .font(FontId::new(12.0, FontFamily::Monospace))
+                                .strong()
+                                .color(AMBER),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("PROXY")
+                                    .font(FontId::new(11.5, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.proxy_url)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("http://127.0.0.1:port or socks5://..."),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        if deck_btn(ui, "CLEAR AUDIO CACHE", false)
+                            .on_hover_text("Удалить скачанные треки из временного кэша")
+                            .clicked()
+                        {
+                            clear_cache_clicked = true;
+                        }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        ui.label(
+                            RichText::new("О ПРОГРАММЕ (ABOUT)")
+                                .font(FontId::new(12.0, FontFamily::Monospace))
+                                .strong()
+                                .color(AMBER),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "RiffBox v{} — Open-source Rust music player",
+                                env!("CARGO_PKG_VERSION")
+                            ))
                             .font(FontId::new(11.5, FontFamily::Monospace))
-                            .color(LCD_DIM),
-                    );
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.settings.proxy_url)
-                                .desired_width(ui.available_width())
-                                .hint_text("http://127.0.0.1:port or socks5://..."),
-                        )
-                        .changed()
-                    {
-                        changed = true;
-                    }
+                            .color(LCD_GREEN),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "License: MIT • YouTube AAC ~130 kbps max; FLAC/320k via BitTorrent & Archive.org.",
+                            )
+                            .font(FontId::new(10.5, FontFamily::Monospace))
+                            .color(Color32::LIGHT_GRAY),
+                        );
+                        ui.hyperlink_to(
+                            "github.com/pirotehnikng-cloud/RiffBox",
+                            "https://github.com/pirotehnikng-cloud/RiffBox",
+                        );
+                    });
                 });
-                ui.add_space(6.0);
-                if deck_btn(ui, "CLEAR AUDIO CACHE", false)
-                    .on_hover_text("Удалить скачанные треки из временного кэша")
-                    .clicked()
-                {
-                    self.prefetch_cache.clear();
-                    let removed = clear_audio_cache();
-                    self.status_line = format!("CACHE CLEARED ({removed} FILES)");
-                }
+        });
 
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(4.0);
-
-                ui.label(
-                    RichText::new("О ПРОГРАММЕ (ABOUT)")
-                        .font(FontId::new(12.0, FontFamily::Monospace))
-                        .strong()
-                        .color(AMBER),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "RiffBox v{} — Open-source Rust music player",
-                        env!("CARGO_PKG_VERSION")
-                    ))
-                    .font(FontId::new(11.5, FontFamily::Monospace))
-                    .color(LCD_GREEN),
-                );
-                ui.label(
-                    RichText::new(
-                        "License: MIT • YouTube AAC max ~130 kbps; FLAC/320k via BitTorrent.",
-                    )
-                    .font(FontId::new(10.5, FontFamily::Monospace))
-                    .color(Color32::LIGHT_GRAY),
-                );
-                ui.hyperlink_to(
-                    "github.com/pirotehnikng-cloud/RiffBox",
-                    "https://github.com/pirotehnikng-cloud/RiffBox",
-                );
-            });
-
+        if clear_cache_clicked {
+            self.prefetch_cache.clear();
+            let removed = clear_audio_cache();
+            self.status_line = format!("CACHE CLEARED ({removed} FILES)");
+        }
         if changed {
             self.settings.save();
         }
-        self.show_settings = open;
+        if close_now {
+            self.show_settings = false;
+        }
     }
 }
 
@@ -786,6 +829,14 @@ fn build_providers(settings: &AppSettings, proxy_opt: Option<&str>) -> Vec<Box<d
     }
     if settings.enable_ytdlp {
         providers.push(Box::new(YtDlpProvider::with_proxy(proxy_opt)));
+    }
+    if settings.enable_soundcloud {
+        providers.push(Box::new(YtDlpProvider::soundcloud(proxy_opt)));
+    }
+    if settings.enable_archive {
+        if let Ok(archive) = ArchiveProvider::new(proxy_opt) {
+            providers.push(Box::new(archive));
+        }
     }
     if settings.enable_deezer {
         if let Ok(deezer) = DeezerProvider::new(proxy_opt) {

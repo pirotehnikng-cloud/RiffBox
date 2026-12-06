@@ -11,6 +11,8 @@ pub struct AppSettings {
     pub enable_musicbrainz: bool,
     pub enable_deezer: bool,
     pub enable_ytdlp: bool,
+    pub enable_soundcloud: bool,
+    pub enable_archive: bool,
     pub enable_torrent: bool,
 }
 
@@ -27,6 +29,8 @@ impl Default for AppSettings {
             enable_musicbrainz: true,
             enable_deezer: true,
             enable_ytdlp: true,
+            enable_soundcloud: true,
+            enable_archive: true,
             enable_torrent: true,
         }
     }
@@ -85,6 +89,8 @@ mod tests {
             enable_musicbrainz: true,
             enable_deezer: false,
             enable_ytdlp: true,
+            enable_soundcloud: true,
+            enable_archive: true,
             enable_torrent: true,
         };
         let json = serde_json::to_string(&s).unwrap();
