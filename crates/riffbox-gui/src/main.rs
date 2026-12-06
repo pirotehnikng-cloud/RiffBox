@@ -485,7 +485,10 @@ impl RiffBoxApp {
         if next_idx >= self.playlist.len() {
             return;
         }
-        if self.prefetched.as_ref().is_some_and(|(i, _, _)| *i == next_idx)
+        if self
+            .prefetched
+            .as_ref()
+            .is_some_and(|(i, _, _)| *i == next_idx)
             || self.prefetching_index == Some(next_idx)
         {
             return;
