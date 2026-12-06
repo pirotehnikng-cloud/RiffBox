@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Radio Browser live stations
 
+## [0.9.3] - 2026-12-06
+
+### Fixed
+- Merge recommendations across Last.fm, ListenBrainz, Deezer Radio, and Deezer search up to 15 unique tracks so `RADIO` never returns empty or sparse lists
+- Strip `feat.` suffixes from seed artist names before querying recommendation engines
+
 ## [0.9.2] - 2026-12-06
 
 ### Added
