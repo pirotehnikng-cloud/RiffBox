@@ -32,8 +32,8 @@ impl WinAudioPlayer {
 
         let uri =
             Uri::CreateUri(&HSTRING::from(uri_str)).map_err(|e| format!("Uri failed: {e}"))?;
-        let source = MediaSource::CreateFromUri(&uri)
-            .map_err(|e| format!("MediaSource failed: {e}"))?;
+        let source =
+            MediaSource::CreateFromUri(&uri).map_err(|e| format!("MediaSource failed: {e}"))?;
         self.player
             .SetSource(&source)
             .map_err(|e| format!("SetSource failed: {e}"))?;
