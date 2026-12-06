@@ -158,7 +158,7 @@ impl TorrentProvider {
         Ok(parse_torznab_xml(&xml))
     }
 
-    /// Searches public audio torrent indexes (Knaben DHT/meta-index with APIBay fallback)
+    /// Searches public audio torrent indexes (Knaben, Bitsearch, and APIBay)
     /// without requiring a local Torznab server.
     pub async fn search_public(
         query: &str,
@@ -169,22 +169,42 @@ impl TorrentProvider {
             return Ok(Vec::new());
         }
         let client = build_http_client(proxy_url)?;
+        let mut errors = Vec::new();
 
-        let knaben_res = search_knaben(&client, trimmed).await;
-        if let Ok(items) = &knaben_res {
-            if !items.is_empty() {
-                return Ok(items.clone());
+        // Bitsearch indexes Cyrillic/RuTracker releases well; for ASCII queries try Knaben first.
+        if trimmed.is_ascii() {
+            match search_knaben(&client, trimmed).await {
+                Ok(items) if !items.is_empty() => return Ok(items),
+                Ok(_) => {}
+                Err(e) => errors.push(format!("Knaben: {e}")),
+            }
+            match search_bitsearch(&client, trimmed).await {
+                Ok(items) if !items.is_empty() => return Ok(items),
+                Ok(_) => {}
+                Err(e) => errors.push(format!("Bitsearch: {e}")),
+            }
+        } else {
+            match search_bitsearch(&client, trimmed).await {
+                Ok(items) if !items.is_empty() => return Ok(items),
+                Ok(_) => {}
+                Err(e) => errors.push(format!("Bitsearch: {e}")),
+            }
+            match search_knaben(&client, trimmed).await {
+                Ok(items) if !items.is_empty() => return Ok(items),
+                Ok(_) => {}
+                Err(e) => errors.push(format!("Knaben: {e}")),
             }
         }
 
         match search_apibay(&client, trimmed).await {
             Ok(items) => Ok(items),
-            Err(apibay_err) => match knaben_res {
-                Ok(empty) => Ok(empty),
-                Err(knaben_err) => Err(RiffBoxError::Metadata(format!(
-                    "Public torrent search failed (Knaben: {knaben_err}; APIBay: {apibay_err})"
-                ))),
-            },
+            Err(e) => {
+                errors.push(format!("APIBay: {e}"));
+                Err(RiffBoxError::Metadata(format!(
+                    "Public torrent search failed ({})",
+                    errors.join("; ")
+                )))
+            }
         }
     }
 }
@@ -301,6 +321,66 @@ fn parse_knaben_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
                 title: hit.title,
                 link,
                 seeders: hit.seeders,
+            })
+        })
+        .collect();
+    items.sort_by_key(|a| std::cmp::Reverse(a.seeders));
+    Ok(items)
+}
+
+#[derive(Deserialize)]
+struct BitsearchResponse {
+    #[serde(default)]
+    results: Vec<BitsearchEntry>,
+}
+
+#[derive(Deserialize)]
+struct BitsearchEntry {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    infohash: String,
+    #[serde(default)]
+    seeders: u32,
+}
+
+async fn search_bitsearch(client: &Client, query: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
+    let resp = client
+        .get("https://bitsearch.to/api/v1/search")
+        .query(&[("q", query), ("category", "1"), ("sort", "seeders")])
+        .send()
+        .await
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+
+    if !resp.status().is_success() {
+        return Err(RiffBoxError::Metadata(format!(
+            "Bitsearch returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    parse_bitsearch_json(&text)
+}
+
+fn parse_bitsearch_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
+    let parsed: BitsearchResponse =
+        serde_json::from_str(json).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    let mut items: Vec<TorznabItem> = parsed
+        .results
+        .into_iter()
+        .filter_map(|e| {
+            let hash = e.infohash.trim();
+            if hash.is_empty() {
+                return None;
+            }
+            Some(TorznabItem {
+                link: build_magnet(hash, &e.title),
+                title: e.title,
+                seeders: e.seeders,
             })
         })
         .collect();
@@ -562,5 +642,15 @@ mod tests {
         assert_eq!(a_items[0].title, "Daft Punk FLAC");
         assert_eq!(a_items[0].seeders, 25);
         assert!(a_items[0].link.contains("Daft+Punk+FLAC"));
+
+        let bitsearch = r#"{
+            "results": [
+                {"title": "Аквариум FLAC", "infohash": "4EB0AE26", "seeders": 43}
+            ]
+        }"#;
+        let b_items = parse_bitsearch_json(bitsearch).unwrap();
+        assert_eq!(b_items.len(), 1);
+        assert_eq!(b_items[0].seeders, 43);
+        assert!(b_items[0].link.starts_with("magnet:?xt=urn:btih:4EB0AE26"));
     }
 }

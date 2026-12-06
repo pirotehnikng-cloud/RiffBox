@@ -422,16 +422,20 @@ impl RiffBoxApp {
                 };
             } else {
                 if settings.enable_torrent && settings.prefer_torrent {
-                    if let Ok((tor_src, label, tracks)) =
-                        search_best_torrent(&settings, &query, proxy_opt).await
-                    {
-                        let _ = tx.send(AppEvent::TorrentLoaded {
-                            source: tor_src,
-                            label,
-                            tracks: Ok(tracks),
-                        });
-                        ctx.request_repaint();
-                        return;
+                    match search_best_torrent(&settings, &query, proxy_opt).await {
+                        Ok((tor_src, label, tracks)) => {
+                            let _ = tx.send(AppEvent::TorrentLoaded {
+                                source: tor_src,
+                                label,
+                                tracks: Ok(tracks),
+                            });
+                            ctx.request_repaint();
+                            return;
+                        }
+                        Err(err) => {
+                            source = "TORRENT";
+                            res = Err(err);
+                        }
                     }
                 }
                 if settings.enable_musicbrainz {
@@ -486,16 +490,21 @@ impl RiffBoxApp {
                     }
                 }
                 if res.is_err() && settings.enable_torrent && !settings.prefer_torrent {
-                    if let Ok((tor_src, label, tracks)) =
-                        search_best_torrent(&settings, &query, proxy_opt).await
-                    {
-                        let _ = tx.send(AppEvent::TorrentLoaded {
-                            source: tor_src,
-                            label,
-                            tracks: Ok(tracks),
-                        });
-                        ctx.request_repaint();
-                        return;
+                    match search_best_torrent(&settings, &query, proxy_opt).await {
+                        Ok((tor_src, label, tracks)) => {
+                            let _ = tx.send(AppEvent::TorrentLoaded {
+                                source: tor_src,
+                                label,
+                                tracks: Ok(tracks),
+                            });
+                            ctx.request_repaint();
+                            return;
+                        }
+                        Err(err) if source == "NONE" => {
+                            source = "TORRENT";
+                            res = Err(err);
+                        }
+                        Err(_) => {}
                     }
                 }
                 if settings.enable_local && !settings.local_music_dir.trim().is_empty() {

@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Radio Browser live stations
 
+## [0.9.7] - 2026-12-06
+
+### Added
+- Bitsearch (`bitsearch.to/api/v1/search`) public audio index for Cyrillic/Russian and FLAC/MP3 torrent search
+
+### Fixed
+- Surface actual torrent search errors instead of `No metadata source enabled in Settings` when `prefer_torrent` is active and other sources are disabled
+
 ## [0.9.6] - 2026-12-06
 
 ### Added
