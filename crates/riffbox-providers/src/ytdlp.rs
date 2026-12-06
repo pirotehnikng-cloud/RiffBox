@@ -316,9 +316,10 @@ impl AudioProvider for YtDlpProvider {
         {
             dl_cmd.creation_flags(0x0800_0000);
         }
-        let dl_output = dl_cmd.output().await.map_err(|e| {
-            RiffBoxError::Provider(format!("yt-dlp download failed to start: {e}"))
-        })?;
+        let dl_output = dl_cmd
+            .output()
+            .await
+            .map_err(|e| RiffBoxError::Provider(format!("yt-dlp download failed to start: {e}")))?;
         if !dl_output.status.success() {
             let stderr = String::from_utf8_lossy(&dl_output.stderr);
             return Err(RiffBoxError::Provider(format!(
