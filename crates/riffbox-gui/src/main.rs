@@ -11,8 +11,9 @@ use riffbox_core::{
     AudioProvider, AudioStream, MetadataCatalog, ProviderChain, QualityPreset, Recommender, Track,
 };
 use riffbox_providers::{
-    download_ytdlp, is_ytdlp_available, ArchiveProvider, DeezerProvider, ListenBrainzRecommender,
-    MusicBrainzCatalog, TorrentProvider, YtDlpProvider,
+    download_ytdlp, is_ytdlp_available, ArchiveProvider, AudiusProvider, BandcampProvider,
+    DeezerProvider, ListenBrainzRecommender, LocalLibraryProvider, MusicBrainzCatalog,
+    TorrentProvider, YtDlpProvider,
 };
 #[cfg(not(windows))]
 use rodio::{Decoder, OutputStream, Sink};
@@ -357,6 +358,18 @@ impl RiffBoxApp {
                 } else {
                     res = Err("BitTorrent source is disabled in Settings".to_string());
                 }
+            } else if let Some(q) = query.strip_prefix("audius:") {
+                source = "AUDIUS";
+                res = match AudiusProvider::new(proxy_opt) {
+                    Ok(audius) => audius.search_tracks(q.trim(), 15).await.map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+            } else if let Some(q) = query.strip_prefix("bandcamp:") {
+                source = "BANDCAMP";
+                res = match BandcampProvider::new(proxy_opt) {
+                    Ok(bc) => bc.search_tracks(q.trim(), 15).await.map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
             } else {
                 if settings.enable_musicbrainz {
                     source = "MUSICBRAINZ";
@@ -379,12 +392,48 @@ impl RiffBoxApp {
                         }
                     }
                 }
+                if res.is_err() && settings.enable_audius {
+                    if let Ok(audius) = AudiusProvider::new(proxy_opt) {
+                        if let Ok(tracks) = audius.search_tracks(&query, 15).await {
+                            if !tracks.is_empty() {
+                                source = "AUDIUS";
+                                res = Ok(tracks);
+                            }
+                        }
+                    }
+                }
+                if res.is_err() && settings.enable_bandcamp {
+                    if let Ok(bc) = BandcampProvider::new(proxy_opt) {
+                        if let Ok(tracks) = bc.search_tracks(&query, 15).await {
+                            if !tracks.is_empty() {
+                                source = "BANDCAMP";
+                                res = Ok(tracks);
+                            }
+                        }
+                    }
+                }
                 if res.is_err() && settings.enable_archive {
                     if let Ok(archive) = ArchiveProvider::new(proxy_opt) {
                         if let Ok(tracks) = archive.search_tracks(&query, 15).await {
                             if !tracks.is_empty() {
                                 source = "ARCHIVE.ORG";
                                 res = Ok(tracks);
+                            }
+                        }
+                    }
+                }
+                if settings.enable_local && !settings.local_music_dir.trim().is_empty() {
+                    let local = LocalLibraryProvider::new(&settings.local_music_dir);
+                    let mut local_tracks = local.scan_matching(&query, 5);
+                    if !local_tracks.is_empty() {
+                        match res {
+                            Ok(mut online) => {
+                                local_tracks.append(&mut online);
+                                res = Ok(local_tracks);
+                            }
+                            Err(_) => {
+                                source = "LOCAL";
+                                res = Ok(local_tracks);
                             }
                         }
                     }
@@ -727,8 +776,26 @@ impl RiffBoxApp {
                             .changed();
                         changed |= ui
                             .checkbox(
+                                &mut self.settings.enable_audius,
+                                "Audius (320 kbps MP3, поиск 'audius:запрос')",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.enable_bandcamp,
+                                "Bandcamp (инди/рок, поиск 'bandcamp:запрос')",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
                                 &mut self.settings.enable_archive,
                                 "Internet Archive / archive.org (концерты, FLAC/MP3)",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.enable_local,
+                                "Локальная папка с музыкой (FLAC / MP3 / M4A)",
                             )
                             .changed();
                         changed |= ui
@@ -737,6 +804,25 @@ impl RiffBoxApp {
                                 "BitTorrent / librqbit (magnet-ссылки, FLAC / 320k)",
                             )
                             .changed();
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("MUSIC DIR")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.local_music_dir)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("C:\\Users\\...\\Music"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
 
                         ui.add_space(8.0);
                         ui.separator();
@@ -824,8 +910,23 @@ impl RiffBoxApp {
 
 fn build_providers(settings: &AppSettings, proxy_opt: Option<&str>) -> Vec<Box<dyn AudioProvider>> {
     let mut providers: Vec<Box<dyn AudioProvider>> = Vec::new();
+    if settings.enable_local && !settings.local_music_dir.trim().is_empty() {
+        providers.push(Box::new(LocalLibraryProvider::new(
+            &settings.local_music_dir,
+        )));
+    }
     if settings.enable_torrent {
         providers.push(Box::new(TorrentProvider));
+    }
+    if settings.enable_audius {
+        if let Ok(audius) = AudiusProvider::new(proxy_opt) {
+            providers.push(Box::new(audius));
+        }
+    }
+    if settings.enable_bandcamp {
+        if let Ok(bc) = BandcampProvider::new(proxy_opt) {
+            providers.push(Box::new(bc));
+        }
     }
     if settings.enable_ytdlp {
         providers.push(Box::new(YtDlpProvider::with_proxy(proxy_opt)));

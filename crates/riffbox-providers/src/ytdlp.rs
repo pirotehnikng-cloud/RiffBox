@@ -70,6 +70,67 @@ impl YtDlpProvider {
             provider_label,
         }
     }
+
+    pub async fn download_page_url(
+        &self,
+        page_url: &str,
+        quality: QualityPreset,
+        provider_name: &str,
+        codec_hint: Option<String>,
+        bitrate_hint: Option<u32>,
+    ) -> Result<Option<AudioStream>, RiffBoxError> {
+        let fmt = format_selector(quality);
+        let cache_dir = std::env::temp_dir().join("riffbox").join("cache");
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let out_template = cache_dir.join("%(id)s.%(ext)s");
+        let mut dl_args = vec![
+            "--no-playlist".to_string(),
+            "--format".to_string(),
+            fmt.to_string(),
+            "--output".to_string(),
+            out_template.to_string_lossy().into_owned(),
+            "--print".to_string(),
+            "after_move:filepath".to_string(),
+            "--quiet".to_string(),
+        ];
+        if let Some(proxy) = &self.proxy_url {
+            dl_args.push("--proxy".to_string());
+            dl_args.push(proxy.clone());
+        }
+        dl_args.push(page_url.to_string());
+
+        let mut dl_cmd = Command::new(&self.binary);
+        dl_cmd.args(&dl_args);
+        #[cfg(windows)]
+        {
+            dl_cmd.creation_flags(0x0800_0000);
+        }
+        let dl_output = dl_cmd
+            .output()
+            .await
+            .map_err(|e| RiffBoxError::Provider(format!("yt-dlp download failed to start: {e}")))?;
+        if !dl_output.status.success() {
+            let stderr = String::from_utf8_lossy(&dl_output.stderr);
+            return Err(RiffBoxError::Provider(format!(
+                "yt-dlp download exited with {}: {}",
+                dl_output.status,
+                stderr.trim()
+            )));
+        }
+
+        let dl_stdout = String::from_utf8_lossy(&dl_output.stdout);
+        let file_path = dl_stdout.lines().last().map(str::trim).unwrap_or("");
+        if file_path.is_empty() {
+            return Ok(None);
+        }
+
+        Ok(Some(AudioStream {
+            provider: provider_name.to_string(),
+            uri: format!("file://{file_path}"),
+            codec: codec_hint,
+            bitrate_kbps: bitrate_hint,
+        }))
+    }
 }
 
 fn ensure_embedded_ytdlp() -> Option<PathBuf> {

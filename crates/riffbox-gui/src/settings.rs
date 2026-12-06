@@ -12,14 +12,22 @@ pub struct AppSettings {
     pub enable_deezer: bool,
     pub enable_ytdlp: bool,
     pub enable_soundcloud: bool,
+    pub enable_audius: bool,
+    pub enable_bandcamp: bool,
     pub enable_archive: bool,
     pub enable_torrent: bool,
+    pub enable_local: bool,
+    pub local_music_dir: String,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         let default_proxy = std::env::var("HTTPS_PROXY")
             .or_else(|_| std::env::var("HTTP_PROXY"))
+            .unwrap_or_default();
+        let default_music = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|h| PathBuf::from(h).join("Music").to_string_lossy().into_owned())
             .unwrap_or_default();
 
         Self {
@@ -30,8 +38,12 @@ impl Default for AppSettings {
             enable_deezer: true,
             enable_ytdlp: true,
             enable_soundcloud: true,
+            enable_audius: true,
+            enable_bandcamp: true,
             enable_archive: true,
             enable_torrent: true,
+            enable_local: true,
+            local_music_dir: default_music,
         }
     }
 }
@@ -90,8 +102,12 @@ mod tests {
             enable_deezer: false,
             enable_ytdlp: true,
             enable_soundcloud: true,
+            enable_audius: true,
+            enable_bandcamp: true,
             enable_archive: true,
             enable_torrent: true,
+            enable_local: true,
+            local_music_dir: String::new(),
         };
         let json = serde_json::to_string(&s).unwrap();
         let parsed: AppSettings = serde_json::from_str(&json).unwrap();

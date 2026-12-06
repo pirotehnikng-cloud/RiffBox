@@ -10,6 +10,7 @@ embed-ytdlp = []
 [dependencies]
 async-trait.workspace = true
 librqbit.workspace = true
+lofty.workspace = true
 reqwest.workspace = true
 riffbox-core = { path = "../riffbox-core" }
 serde.workspace = true

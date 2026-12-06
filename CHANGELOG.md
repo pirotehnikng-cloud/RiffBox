@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.9.0] - 2026-12-06
+
+### Added
+- `AudiusProvider` (`api.audius.co`) for free 320 kbps MP3 streaming and catalog search (`audius:<query>`)
+- `BandcampProvider` (`bandcamp.com`) for indie/rock catalog search (`bandcamp:<query>`) and playback via `yt-dlp`
+- `LocalLibraryProvider` (`lofty`) to scan a configurable `MUSIC DIR` for local FLAC/MP3/M4A/OGG/WAV files
+
 ## [0.8.0] - 2026-12-06
 
 ### Added
