@@ -231,6 +231,10 @@ enum AppEvent {
         track: Track,
         result: Result<(AudioStream, Vec<u8>), String>,
     },
+    Prefetched {
+        index: usize,
+        result: Option<(AudioStream, Vec<u8>)>,
+    },
     YtDlpInstalled(Result<String, String>),
     AudioError(String),
 }
@@ -261,6 +265,8 @@ struct RiffBoxApp {
     ytdlp_ready: bool,
     status_line: String,
     busy: bool,
+    prefetched: Option<(usize, AudioStream, Vec<u8>)>,
+    prefetching_index: Option<usize>,
 }
 
 impl RiffBoxApp {
@@ -299,6 +305,8 @@ impl RiffBoxApp {
             ytdlp_ready: is_ytdlp_available(),
             status_line: "READY - SEARCH, PASTE MAGNET, OR PRESS RADIO".to_string(),
             busy: false,
+            prefetched: None,
+            prefetching_index: None,
         }
     }
 
@@ -414,6 +422,26 @@ impl RiffBoxApp {
         self.current_index = Some(index);
         self.current_stream = None;
         self.elapsed_secs = 0.0;
+
+        if let Some((cached_idx, stream, bytes)) = self.prefetched.take() {
+            if cached_idx == index {
+                let vol = (self.volume as f32 / 100.0).powi(2);
+                let ext = guess_ext(&stream);
+                self.audio.play(bytes, ext, vol);
+                self.play_state = PlayState::Playing;
+                self.last_tick = Instant::now();
+                self.status_line = format!(
+                    "PLAYING [{}]: {} - {}",
+                    stream.provider.to_uppercase(),
+                    track.artist,
+                    track.title
+                );
+                self.current_stream = Some(stream);
+                self.maybe_prefetch_next(ctx);
+                return;
+            }
+        }
+
         self.play_state = PlayState::Stopped;
         self.busy = true;
         self.status_line = format!("LOADING AUDIO: {} - {}...", track.artist, track.title);
@@ -449,6 +477,55 @@ impl RiffBoxApp {
         });
     }
 
+    fn maybe_prefetch_next(&mut self, ctx: &egui::Context) {
+        let Some(curr) = self.current_index else {
+            return;
+        };
+        let next_idx = curr + 1;
+        if next_idx >= self.playlist.len() {
+            return;
+        }
+        if self.prefetched.as_ref().is_some_and(|(i, _, _)| *i == next_idx)
+            || self.prefetching_index == Some(next_idx)
+        {
+            return;
+        }
+        let Some(track) = self.playlist.get(next_idx).cloned() else {
+            return;
+        };
+
+        self.prefetching_index = Some(next_idx);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let proxy = self.proxy_url.clone();
+        let quality = self.quality;
+
+        self.rt.spawn(async move {
+            let proxy_opt = (!proxy.trim().is_empty()).then_some(proxy.as_str());
+            let mut providers: Vec<Box<dyn AudioProvider>> = vec![
+                Box::new(TorrentProvider),
+                Box::new(YtDlpProvider::with_proxy(proxy_opt)),
+            ];
+            if let Ok(deezer) = DeezerProvider::new(proxy_opt) {
+                providers.push(Box::new(deezer));
+            }
+            let chain = ProviderChain::new(providers);
+            let result = match chain.resolve_with_quality(&track, quality).await {
+                Ok(stream) => download_audio(&stream.uri, proxy_opt)
+                    .await
+                    .ok()
+                    .map(|bytes| (stream, bytes)),
+                Err(_) => None,
+            };
+
+            let _ = tx.send(AppEvent::Prefetched {
+                index: next_idx,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
     fn spawn_download_ytdlp(&mut self, ctx: &egui::Context) {
         if self.busy {
             return;
@@ -470,57 +547,77 @@ impl RiffBoxApp {
         });
     }
 
-    fn process_events(&mut self) {
+    fn process_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.rx.try_recv() {
-            self.busy = false;
             match ev {
-                AppEvent::TracksLoaded { label, tracks } => match tracks {
-                    Ok(list) => {
-                        let count = list.len();
-                        self.playlist = list;
-                        self.selected = if count > 0 { Some(0) } else { None };
-                        self.status_line = format!("{label} ({count} TRACKS)");
+                AppEvent::TracksLoaded { label, tracks } => {
+                    self.busy = false;
+                    self.prefetched = None;
+                    self.prefetching_index = None;
+                    match tracks {
+                        Ok(list) => {
+                            let count = list.len();
+                            self.playlist = list;
+                            self.selected = if count > 0 { Some(0) } else { None };
+                            self.status_line = format!("{label} ({count} TRACKS)");
+                        }
+                        Err(err) => {
+                            self.status_line = format!("ERROR: {err}");
+                        }
                     }
-                    Err(err) => {
-                        self.status_line = format!("ERROR: {err}");
-                    }
-                },
+                }
                 AppEvent::AudioReady {
                     index,
                     track,
                     result,
-                } => match result {
-                    Ok((stream, bytes)) => {
-                        let vol = (self.volume as f32 / 100.0).powi(2);
-                        let ext = guess_ext(&stream);
-                        self.audio.play(bytes, ext, vol);
-                        self.current_index = Some(index);
-                        self.play_state = PlayState::Playing;
-                        self.elapsed_secs = 0.0;
-                        self.last_tick = Instant::now();
-                        self.status_line = format!(
-                            "PLAYING [{}]: {} - {}",
-                            stream.provider.to_uppercase(),
-                            track.artist,
-                            track.title
-                        );
-                        self.current_stream = Some(stream);
+                } => {
+                    self.busy = false;
+                    match result {
+                        Ok((stream, bytes)) => {
+                            let vol = (self.volume as f32 / 100.0).powi(2);
+                            let ext = guess_ext(&stream);
+                            self.audio.play(bytes, ext, vol);
+                            self.current_index = Some(index);
+                            self.play_state = PlayState::Playing;
+                            self.elapsed_secs = 0.0;
+                            self.last_tick = Instant::now();
+                            self.status_line = format!(
+                                "PLAYING [{}]: {} - {}",
+                                stream.provider.to_uppercase(),
+                                track.artist,
+                                track.title
+                            );
+                            self.current_stream = Some(stream);
+                            self.maybe_prefetch_next(ctx);
+                        }
+                        Err(err) => {
+                            self.play_state = PlayState::Stopped;
+                            self.status_line = format!("PLAY FAILED: {err}");
+                        }
                     }
-                    Err(err) => {
-                        self.play_state = PlayState::Stopped;
-                        self.status_line = format!("PLAY FAILED: {err}");
+                }
+                AppEvent::Prefetched { index, result } => {
+                    if self.prefetching_index == Some(index) {
+                        self.prefetching_index = None;
                     }
-                },
-                AppEvent::YtDlpInstalled(res) => match res {
-                    Ok(path) => {
-                        self.ytdlp_ready = true;
-                        self.status_line = format!("YT-DLP INSTALLED: {path}");
+                    if let Some((stream, bytes)) = result {
+                        self.prefetched = Some((index, stream, bytes));
                     }
-                    Err(err) => {
-                        self.status_line = format!("YT-DLP DOWNLOAD FAILED: {err}");
+                }
+                AppEvent::YtDlpInstalled(res) => {
+                    self.busy = false;
+                    match res {
+                        Ok(path) => {
+                            self.ytdlp_ready = true;
+                            self.status_line = format!("YT-DLP INSTALLED: {path}");
+                        }
+                        Err(err) => {
+                            self.status_line = format!("YT-DLP DOWNLOAD FAILED: {err}");
+                        }
                     }
-                },
+                }
                 AppEvent::AudioError(err) => {
+                    self.busy = false;
                     self.play_state = PlayState::Stopped;
                     self.status_line = err;
                 }
@@ -639,7 +736,7 @@ fn deck_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
 
 impl eframe::App for RiffBoxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.process_events();
+        self.process_events(ctx);
 
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32();
@@ -697,6 +794,13 @@ impl eframe::App for RiffBoxApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    if self.prefetched.is_some() {
+                                        ui.label(
+                                            RichText::new("NEXT READY")
+                                                .font(FontId::new(10.0, FontFamily::Monospace))
+                                                .color(LCD_DIM),
+                                        );
+                                    }
                                     let badge = if self.busy {
                                         RichText::new("● BUSY").color(AMBER)
                                     } else if self.play_state == PlayState::Playing {
@@ -824,14 +928,20 @@ impl eframe::App for RiffBoxApp {
 
                         // Transport Controls + Volume
                         ui.horizontal(|ui| {
-                            if deck_btn(ui, "|<", false).clicked() {
+                            if deck_btn(ui, "|<", false)
+                                .on_hover_text("Предыдущий трек")
+                                .clicked()
+                            {
                                 if let Some(idx) = self.current_index.or(self.selected) {
                                     if idx > 0 {
                                         self.play_index(idx - 1, ctx);
                                     }
                                 }
                             }
-                            if deck_btn(ui, "|>", self.play_state == PlayState::Playing).clicked() {
+                            if deck_btn(ui, "▶", self.play_state == PlayState::Playing)
+                                .on_hover_text("Воспроизвести / Продолжить")
+                                .clicked()
+                            {
                                 if self.play_state == PlayState::Paused {
                                     self.audio.resume();
                                     self.play_state = PlayState::Playing;
@@ -839,19 +949,27 @@ impl eframe::App for RiffBoxApp {
                                     self.play_index(idx, ctx);
                                 }
                             }
-                            if deck_btn(ui, "||", self.play_state == PlayState::Paused).clicked()
+                            if deck_btn(ui, "||", self.play_state == PlayState::Paused)
+                                .on_hover_text("Пауза")
+                                .clicked()
                                 && self.play_state == PlayState::Playing
                             {
                                 self.audio.pause();
                                 self.play_state = PlayState::Paused;
                             }
-                            if deck_btn(ui, "[]", self.play_state == PlayState::Stopped).clicked() {
+                            if deck_btn(ui, "■", self.play_state == PlayState::Stopped)
+                                .on_hover_text("Стоп")
+                                .clicked()
+                            {
                                 self.audio.stop();
                                 self.play_state = PlayState::Stopped;
                                 self.elapsed_secs = 0.0;
                                 self.status_line = "STOPPED".to_string();
                             }
-                            if deck_btn(ui, ">|", false).clicked() {
+                            if deck_btn(ui, ">|", false)
+                                .on_hover_text("Следующий трек")
+                                .clicked()
+                            {
                                 if let Some(idx) = self.current_index.or(self.selected) {
                                     if idx + 1 < self.playlist.len() {
                                         self.play_index(idx + 1, ctx);
@@ -861,18 +979,23 @@ impl eframe::App for RiffBoxApp {
 
                             ui.separator();
 
-                            if deck_btn(ui, "RADIO", false).clicked() {
+                            if deck_btn(ui, "RADIO", false)
+                                .on_hover_text("Подобрать похожие треки (Radio)")
+                                .clicked()
+                            {
                                 self.spawn_radio(ctx);
                             }
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let vol_resp = ui.add(
-                                        egui::Slider::new(&mut self.volume, 0..=100)
-                                            .show_value(false)
-                                            .trailing_fill(true),
-                                    );
+                                    let vol_resp = ui
+                                        .add(
+                                            egui::Slider::new(&mut self.volume, 0..=100)
+                                                .show_value(false)
+                                                .trailing_fill(true),
+                                        )
+                                        .on_hover_text("Громкость");
                                     if vol_resp.changed() {
                                         let vol = (self.volume as f32 / 100.0).powi(2);
                                         self.audio.set_volume(vol);
@@ -896,7 +1019,16 @@ impl eframe::App for RiffBoxApp {
                                     .color(LCD_DIM),
                             );
                             for preset in QualityPreset::all() {
-                                if deck_btn(ui, preset.label(), self.quality == *preset).clicked() {
+                                let tip = match preset {
+                                    QualityPreset::Best => "Максимальное качество (FLAC / Best)",
+                                    QualityPreset::High320 => "Высокое качество (до 320 kbps)",
+                                    QualityPreset::Medium192 => "Среднее качество (до 192 kbps)",
+                                    QualityPreset::Low128 => "Экономный трафик (до 128 kbps)",
+                                };
+                                if deck_btn(ui, preset.label(), self.quality == *preset)
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                {
                                     self.quality = *preset;
                                 }
                             }
@@ -904,7 +1036,10 @@ impl eframe::App for RiffBoxApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if deck_btn(ui, "GET YT-DLP", true).clicked() {
+                                        if deck_btn(ui, "GET YT-DLP", true)
+                                            .on_hover_text("Скачать yt-dlp для полных треков")
+                                            .clicked()
+                                        {
                                             self.spawn_download_ytdlp(ctx);
                                         }
                                     },
@@ -930,7 +1065,11 @@ impl eframe::App for RiffBoxApp {
                             );
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if enter || deck_btn(ui, "SEARCH", self.busy).clicked() {
+                            if enter
+                                || deck_btn(ui, "SEARCH", self.busy)
+                                    .on_hover_text("Найти треки или открыть magnet-ссылку")
+                                    .clicked()
+                            {
                                 self.spawn_search(ctx);
                             }
                         });
@@ -1039,10 +1178,13 @@ impl eframe::App for RiffBoxApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/riffbox.png"))
+        .expect("valid icon PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([520.0, 620.0])
-            .with_min_inner_size([460.0, 500.0]),
+            .with_min_inner_size([460.0, 500.0])
+            .with_icon(icon),
         ..Default::default()
     };
 

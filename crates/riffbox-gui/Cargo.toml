@@ -25,3 +25,6 @@ windows = { version = "0.58", features = [
     "Media_Core",
     "Media_Playback",
 ] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

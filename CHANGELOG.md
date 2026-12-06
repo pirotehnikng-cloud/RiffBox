@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `librqbit` BitTorrent streaming provider
 - Native audio playback engine (`symphonia` + `rodio`)
 
+## [0.5.0] - 2026-12-06
+
+### Added
+- Background next-track prefetching (`NEXT READY`) for instant, seamless transitions in playlists and Radio
+- Hover tooltips on all playback, bitrate, radio, and search controls (`|<`, `▶`, `||`, `■`, `>|`, `RADIO`, `SEARCH`, `VOL`)
+- Custom RiffBox `.ico` embedded in `riffbox.exe` and window/taskbar icon (`assets/riffbox.png`)
+
 ## [0.4.4] - 2026-12-06
 
 ### Fixed
