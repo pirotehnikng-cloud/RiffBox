@@ -23,10 +23,6 @@ jobs:
             target: x86_64-pc-windows-msvc
             bin_name: riffbox.exe
             archive_name: riffbox-windows-x86_64-portable.zip
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin_name: riffbox
-            archive_name: riffbox-macos-arm64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
