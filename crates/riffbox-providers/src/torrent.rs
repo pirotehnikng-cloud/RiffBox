@@ -58,6 +58,7 @@ pub struct TorznabItem {
     pub title: String,
     pub link: String,
     pub seeders: u32,
+    pub source: String,
 }
 
 /// BitTorrent audio provider powered by `librqbit` with optional Torznab search.
@@ -160,8 +161,8 @@ impl TorrentProvider {
         Ok(parse_torznab_xml(&xml))
     }
 
-    /// Searches public audio torrent indexes (Knaben, Bitsearch, and APIBay)
-    /// without requiring a local Torznab server.
+    /// Searches all built-in public audio torrent indexes (Knaben, Bitsearch, APIBay, Nyaa)
+    /// concurrently and merges deduplicated results sorted by music relevance and seeders.
     pub async fn search_public(
         query: &str,
         proxy_url: Option<&str>,
@@ -171,43 +172,52 @@ impl TorrentProvider {
             return Ok(Vec::new());
         }
         let client = build_http_client(proxy_url)?;
+        let (knaben_res, bitsearch_res, apibay_res, nyaa_res) = tokio::join!(
+            search_knaben(&client, trimmed),
+            search_bitsearch(&client, trimmed),
+            search_apibay(&client, trimmed),
+            search_nyaa(&client, trimmed),
+        );
+
+        let mut merged = Vec::new();
         let mut errors = Vec::new();
-
-        // Bitsearch indexes Cyrillic/RuTracker releases well; for ASCII queries try Knaben first.
-        if trimmed.is_ascii() {
-            match search_knaben(&client, trimmed).await {
-                Ok(items) if !items.is_empty() => return Ok(items),
-                Ok(_) => {}
-                Err(e) => errors.push(format!("Knaben: {e}")),
-            }
-            match search_bitsearch(&client, trimmed).await {
-                Ok(items) if !items.is_empty() => return Ok(items),
-                Ok(_) => {}
-                Err(e) => errors.push(format!("Bitsearch: {e}")),
-            }
-        } else {
-            match search_bitsearch(&client, trimmed).await {
-                Ok(items) if !items.is_empty() => return Ok(items),
-                Ok(_) => {}
-                Err(e) => errors.push(format!("Bitsearch: {e}")),
-            }
-            match search_knaben(&client, trimmed).await {
-                Ok(items) if !items.is_empty() => return Ok(items),
-                Ok(_) => {}
-                Err(e) => errors.push(format!("Knaben: {e}")),
+        for (name, res) in [
+            ("Knaben", knaben_res),
+            ("Bitsearch", bitsearch_res),
+            ("APIBay", apibay_res),
+            ("Nyaa", nyaa_res),
+        ] {
+            match res {
+                Ok(items) => merged.extend(items),
+                Err(e) => errors.push(format!("{name}: {e}")),
             }
         }
 
-        match search_apibay(&client, trimmed).await {
-            Ok(items) => Ok(items),
-            Err(e) => {
-                errors.push(format!("APIBay: {e}"));
-                Err(RiffBoxError::Metadata(format!(
-                    "Public torrent search failed ({})",
-                    errors.join("; ")
-                )))
-            }
+        if merged.is_empty() && !errors.is_empty() {
+            return Err(RiffBoxError::Metadata(format!(
+                "Public torrent search failed ({})",
+                errors.join("; ")
+            )));
         }
+
+        let mut seen = std::collections::HashSet::new();
+        merged.retain(|item| {
+            if looks_like_video_release(&item.title) {
+                return false;
+            }
+            if let Some(hash) = extract_btih(&item.link) {
+                seen.insert(hash)
+            } else {
+                true
+            }
+        });
+
+        let q_lower = trimmed.to_lowercase();
+        merged.sort_by_key(|item| {
+            std::cmp::Reverse((music_relevance_score(&item.title, &q_lower), item.seeders))
+        });
+        merged.truncate(25);
+        Ok(merged)
     }
 }
 
@@ -305,6 +315,64 @@ async fn search_apibay(client: &Client, query: &str) -> Result<Vec<TorznabItem>,
     parse_apibay_json(&text)
 }
 
+async fn search_nyaa(client: &Client, query: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
+    let resp = client
+        .get("https://nyaa.si/")
+        .query(&[("page", "rss"), ("c", "2_0"), ("q", query)])
+        .send()
+        .await
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+
+    if !resp.status().is_success() {
+        return Err(RiffBoxError::Metadata(format!(
+            "Nyaa returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let xml = resp
+        .text()
+        .await
+        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    Ok(parse_nyaa_rss(&xml))
+}
+
+fn parse_nyaa_rss(xml: &str) -> Vec<TorznabItem> {
+    let mut items = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<item>") {
+        let after = &rest[start + 6..];
+        let Some(end) = after.find("</item>") else {
+            break;
+        };
+        let block = &after[..end];
+        let title = extract_xml_tag(block, "title").unwrap_or_default();
+        let hash = extract_xml_tag(block, "nyaa:infoHash").unwrap_or_default();
+        let seeders = extract_xml_tag(block, "nyaa:seeders")
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        if !hash.trim().is_empty() {
+            items.push(TorznabItem {
+                link: build_magnet(hash.trim(), &title),
+                title,
+                seeders,
+                source: "Nyaa".to_string(),
+            });
+        }
+        rest = &after[end + 7..];
+    }
+    items.sort_by_key(|a| std::cmp::Reverse(a.seeders));
+    items
+}
+
+fn extract_btih(magnet: &str) -> Option<String> {
+    let lower = magnet.to_lowercase();
+    let pos = lower.find("xt=urn:btih:")?;
+    let rest = &lower[pos + 12..];
+    let hash = rest.split('&').next().unwrap_or(rest).trim();
+    (!hash.is_empty()).then(|| hash.to_string())
+}
+
 fn parse_knaben_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
     let parsed: KnabenResponse =
         serde_json::from_str(json).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
@@ -323,6 +391,7 @@ fn parse_knaben_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
                 title: hit.title,
                 link,
                 seeders: hit.seeders,
+                source: "Knaben".to_string(),
             })
         })
         .collect();
@@ -421,6 +490,7 @@ fn parse_bitsearch_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
                 link: build_magnet(hash, &e.title),
                 title: e.title,
                 seeders: e.seeders,
+                source: "Bitsearch".to_string(),
             })
         })
         .collect();
@@ -443,6 +513,7 @@ fn parse_apibay_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {
                 link: build_magnet(hash, &e.name),
                 title: e.name,
                 seeders,
+                source: "APIBay".to_string(),
             })
         })
         .collect();
@@ -502,6 +573,7 @@ fn parse_torznab_xml(xml: &str) -> Vec<TorznabItem> {
                 title,
                 link: magnet,
                 seeders,
+                source: "Torznab".to_string(),
             });
         }
         rest = &after[end + 7..];

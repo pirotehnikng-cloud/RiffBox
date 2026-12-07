@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Radio Browser live stations
 
+## [0.10.0] - 2026-12-07
+
+### Added
+- Unified `rodio` audio engine across all platforms (fixes Windows torrent playback) with real-time 5-band biquad Equalizer (`EQ` panel + presets: `FLAT`, `ROCK`, `BASS`, `VOCAL`, `JAZZ`)
+- Real audio waveform visualizer under the timer (`draw_waveform`) computed from decoded audio samples with click-to-seek and automatic duration detection
+- Multi-source concurrent torrent aggregator (`Knaben`, `Bitsearch`, `APIBay`, `Nyaa`) with interactive torrent release picker in the playlist area
+- Folder picker buttons (`📂`) next to `MUSIC DIR` and `TORRENT DIR` in Settings
+- Windows Taskbar Thumbnail Toolbar (`ITaskbarList3`) with `Prev`, `Play/Pause`, and `Next` buttons on hover
+- Larger main window (`680x740`) and Russian hover tooltips across controls
+
 ## [0.9.10] - 2026-12-06
 
 ### Fixed

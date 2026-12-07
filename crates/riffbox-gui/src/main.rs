@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_dsp;
 mod dash;
 mod settings;
 #[cfg(windows)]
-mod win_player;
+mod taskbar;
 
+use audio_dsp::{compute_waveform_and_duration, id3v2_offset, EqSource, EqState, EQ_LABELS};
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
 use reqwest::{Client, Proxy};
 use riffbox_core::{
@@ -13,13 +15,11 @@ use riffbox_core::{
 use riffbox_providers::{
     download_ytdlp, is_ytdlp_available, ArchiveProvider, AudiusProvider, BandcampProvider,
     DeezerProvider, LastFmRecommender, ListenBrainzRecommender, LocalLibraryProvider,
-    MusicBrainzCatalog, PromoDjProvider, TorrentProvider, YtDlpProvider,
+    MusicBrainzCatalog, PromoDjProvider, TorrentProvider, TorznabItem, YtDlpProvider,
 };
-#[cfg(not(windows))]
-use rodio::{Decoder, OutputStream, Sink};
+use rodio::{Decoder, OutputStream, Sink, Source};
 use settings::{clear_audio_cache, trim_audio_cache, AppSettings, TorrentLibrary};
 use std::collections::{HashMap, HashSet};
-#[cfg(not(windows))]
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -49,80 +49,21 @@ enum AudioCmd {
 struct AudioEngine {
     tx: Sender<AudioCmd>,
     is_empty: Arc<AtomicBool>,
+    eq: Arc<EqState>,
 }
 
 impl AudioEngine {
-    #[cfg(windows)]
-    fn new(ui_tx: Sender<AppEvent>, ctx: egui::Context) -> Self {
+    fn new(
+        ui_tx: Sender<AppEvent>,
+        ctx: egui::Context,
+        eq_enabled: bool,
+        eq_gains: [f32; 5],
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCmd>();
         let is_empty = Arc::new(AtomicBool::new(true));
         let empty_flag = Arc::clone(&is_empty);
-
-        std::thread::spawn(move || {
-            let mut player = match win_player::WinAudioPlayer::new() {
-                Ok(p) => p,
-                Err(err) => {
-                    let _ = ui_tx.send(AppEvent::AudioError(err));
-                    ctx.request_repaint();
-                    return;
-                }
-            };
-
-            let mut paused = false;
-            loop {
-                match rx.recv_timeout(Duration::from_millis(150)) {
-                    Ok(AudioCmd::Play(mut bytes, mut ext, vol)) => {
-                        paused = false;
-                        if let Some(adts) = dash::dash_m4a_to_adts(&bytes) {
-                            bytes = adts;
-                            ext = "aac".to_string();
-                        }
-                        match player.play_bytes(&bytes, &ext, vol) {
-                            Ok(()) => empty_flag.store(false, Ordering::Relaxed),
-                            Err(err) => {
-                                empty_flag.store(true, Ordering::Relaxed);
-                                let _ = ui_tx.send(AppEvent::AudioError(err));
-                                ctx.request_repaint();
-                            }
-                        }
-                    }
-                    Ok(AudioCmd::Pause) => {
-                        paused = true;
-                        player.pause();
-                    }
-                    Ok(AudioCmd::Resume) => {
-                        paused = false;
-                        player.resume();
-                    }
-                    Ok(AudioCmd::Stop) => {
-                        paused = false;
-                        player.stop();
-                        empty_flag.store(true, Ordering::Relaxed);
-                    }
-                    Ok(AudioCmd::SetVolume(vol)) => {
-                        player.set_volume(vol);
-                    }
-                    Ok(AudioCmd::Seek(secs)) => {
-                        player.seek(secs);
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if !paused && player.is_finished() {
-                            empty_flag.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        });
-
-        Self { tx, is_empty }
-    }
-
-    #[cfg(not(windows))]
-    fn new(ui_tx: Sender<AppEvent>, ctx: egui::Context) -> Self {
-        let (tx, rx) = mpsc::channel::<AudioCmd>();
-        let is_empty = Arc::new(AtomicBool::new(true));
-        let empty_flag = Arc::clone(&is_empty);
+        let eq = EqState::new(eq_enabled, eq_gains);
+        let eq_thread = Arc::clone(&eq);
 
         std::thread::spawn(move || {
             let (_stream, handle) = match OutputStream::try_default() {
@@ -153,11 +94,27 @@ impl AudioEngine {
                         match decoded {
                             Ok(source) => match Sink::try_new(&handle) {
                                 Ok(new_sink) => {
+                                    let eq_source = EqSource::new(
+                                        source.convert_samples::<f32>(),
+                                        Arc::clone(&eq_thread),
+                                    );
                                     new_sink.set_volume(vol);
-                                    new_sink.append(source);
+                                    new_sink.append(eq_source);
                                     new_sink.play();
                                     empty_flag.store(false, Ordering::Relaxed);
                                     sink = Some(new_sink);
+
+                                    let wf_tx = ui_tx.clone();
+                                    let wf_ctx = ctx.clone();
+                                    std::thread::spawn(move || {
+                                        let (peaks, duration_secs) =
+                                            compute_waveform_and_duration(&bytes, 48);
+                                        let _ = wf_tx.send(AppEvent::WaveformReady {
+                                            peaks,
+                                            duration_secs,
+                                        });
+                                        wf_ctx.request_repaint();
+                                    });
                                 }
                                 Err(err) => {
                                     empty_flag.store(true, Ordering::Relaxed);
@@ -212,7 +169,11 @@ impl AudioEngine {
             }
         });
 
-        Self { tx, is_empty }
+        Self { tx, is_empty, eq }
+    }
+
+    fn update_eq(&self, enabled: bool, gains: [f32; 5]) {
+        self.eq.update(enabled, gains);
     }
 
     fn play(&self, bytes: Vec<u8>, ext: String, volume: f32) {
@@ -256,6 +217,14 @@ enum AppEvent {
         label: String,
         tracks: Result<Vec<Track>, String>,
     },
+    TorrentSearchResults {
+        query: String,
+        results: Result<Vec<TorznabItem>, String>,
+    },
+    WaveformReady {
+        peaks: Vec<f32>,
+        duration_secs: Option<u32>,
+    },
     AudioReady {
         index: usize,
         track: Track,
@@ -285,6 +254,9 @@ struct RiffBoxApp {
     settings: AppSettings,
     torrent_lib: TorrentLibrary,
     show_settings: bool,
+    show_eq: bool,
+    waveform: Vec<f32>,
+    torrent_results: Vec<TorznabItem>,
     playlist: Vec<Track>,
     selected: Option<usize>,
     current_index: Option<usize>,
@@ -299,6 +271,10 @@ struct RiffBoxApp {
     prefetching: HashSet<usize>,
     played_indices: HashSet<usize>,
     autoplay_after_load: bool,
+    #[cfg(windows)]
+    taskbar_tx: Sender<taskbar::TaskbarAction>,
+    #[cfg(windows)]
+    taskbar_rx: Receiver<taskbar::TaskbarAction>,
 }
 
 impl RiffBoxApp {
@@ -314,17 +290,28 @@ impl RiffBoxApp {
 
         let rt = Runtime::new().expect("failed to create tokio runtime");
         let (tx, rx) = mpsc::channel();
+        #[cfg(windows)]
+        let (taskbar_tx, taskbar_rx) = mpsc::channel();
         let settings = AppSettings::load();
+        let audio = AudioEngine::new(
+            tx.clone(),
+            cc.egui_ctx.clone(),
+            settings.eq_enabled,
+            settings.eq_gains,
+        );
 
         Self {
             rt,
-            audio: AudioEngine::new(tx.clone(), cc.egui_ctx.clone()),
+            audio,
             tx,
             rx,
             query: "Dire Straits".to_string(),
             settings,
             torrent_lib: TorrentLibrary::load(),
             show_settings: false,
+            show_eq: false,
+            waveform: Vec::new(),
+            torrent_results: Vec::new(),
             playlist: Vec::new(),
             selected: None,
             current_index: None,
@@ -339,6 +326,10 @@ impl RiffBoxApp {
             prefetching: HashSet::new(),
             played_indices: HashSet::new(),
             autoplay_after_load: false,
+            #[cfg(windows)]
+            taskbar_tx,
+            #[cfg(windows)]
+            taskbar_rx,
         }
     }
 
@@ -380,18 +371,13 @@ impl RiffBoxApp {
                 if !settings.enable_torrent {
                     res = Err("BitTorrent source is disabled in Settings".to_string());
                 } else {
-                    match search_best_torrent(&settings, q.trim(), proxy_opt).await {
-                        Ok((tor_src, label, tracks)) => {
-                            let _ = tx.send(AppEvent::TorrentLoaded {
-                                source: tor_src,
-                                label,
-                                tracks: Ok(tracks),
-                            });
-                            ctx.request_repaint();
-                            return;
-                        }
-                        Err(e) => res = Err(e),
-                    }
+                    let found = search_torrent_candidates(&settings, q.trim(), proxy_opt).await;
+                    let _ = tx.send(AppEvent::TorrentSearchResults {
+                        query: q.trim().to_string(),
+                        results: found,
+                    });
+                    ctx.request_repaint();
+                    return;
                 }
             } else if let Some(q) = query.strip_prefix("audius:") {
                 source = "AUDIUS";
@@ -422,15 +408,18 @@ impl RiffBoxApp {
                 };
             } else {
                 if settings.enable_torrent && settings.prefer_torrent {
-                    match search_best_torrent(&settings, &query, proxy_opt).await {
-                        Ok((tor_src, label, tracks)) => {
-                            let _ = tx.send(AppEvent::TorrentLoaded {
-                                source: tor_src,
-                                label,
-                                tracks: Ok(tracks),
+                    match search_torrent_candidates(&settings, &query, proxy_opt).await {
+                        Ok(items) if !items.is_empty() => {
+                            let _ = tx.send(AppEvent::TorrentSearchResults {
+                                query: query.clone(),
+                                results: Ok(items),
                             });
                             ctx.request_repaint();
                             return;
+                        }
+                        Ok(_) => {
+                            source = "TORRENT";
+                            res = Err(format!("No torrent results for '{}'", query.trim()));
                         }
                         Err(err) => {
                             source = "TORRENT";
@@ -490,21 +479,24 @@ impl RiffBoxApp {
                     }
                 }
                 if res.is_err() && settings.enable_torrent && !settings.prefer_torrent {
-                    match search_best_torrent(&settings, &query, proxy_opt).await {
-                        Ok((tor_src, label, tracks)) => {
-                            let _ = tx.send(AppEvent::TorrentLoaded {
-                                source: tor_src,
-                                label,
-                                tracks: Ok(tracks),
+                    match search_torrent_candidates(&settings, &query, proxy_opt).await {
+                        Ok(items) if !items.is_empty() => {
+                            let _ = tx.send(AppEvent::TorrentSearchResults {
+                                query: query.clone(),
+                                results: Ok(items),
                             });
                             ctx.request_repaint();
                             return;
+                        }
+                        Ok(_) if source == "NONE" => {
+                            source = "TORRENT";
+                            res = Err(format!("No torrent results for '{}'", query.trim()));
                         }
                         Err(err) if source == "NONE" => {
                             source = "TORRENT";
                             res = Err(err);
                         }
-                        Err(_) => {}
+                        _ => {}
                     }
                 }
                 if settings.enable_local && !settings.local_music_dir.trim().is_empty() {
@@ -873,6 +865,7 @@ impl RiffBoxApp {
                     tracks,
                 } => {
                     self.busy = false;
+                    self.torrent_results.clear();
                     self.prefetch_cache.clear();
                     self.prefetching.clear();
                     self.played_indices.clear();
@@ -892,6 +885,38 @@ impl RiffBoxApp {
                         }
                     }
                 }
+                AppEvent::TorrentSearchResults { query, results } => {
+                    self.busy = false;
+                    match results {
+                        Ok(items) => {
+                            let count = items.len();
+                            self.torrent_results = items;
+                            self.playlist.clear();
+                            self.selected = None;
+                            self.status_line = format!(
+                                "TORRENTS FOR '{}': {} FOUND (CLICK TO OPEN)",
+                                query.to_uppercase(),
+                                count
+                            );
+                        }
+                        Err(err) => {
+                            self.status_line = format!("ERROR: {err}");
+                        }
+                    }
+                }
+                AppEvent::WaveformReady {
+                    peaks,
+                    duration_secs,
+                } => {
+                    self.waveform = peaks;
+                    if let (Some(idx), Some(secs)) = (self.current_index, duration_secs) {
+                        if let Some(track) = self.playlist.get_mut(idx) {
+                            if track.duration_secs.is_none() {
+                                track.duration_secs = Some(secs);
+                            }
+                        }
+                    }
+                }
                 AppEvent::AudioReady {
                     index,
                     track,
@@ -906,6 +931,7 @@ impl RiffBoxApp {
                         }
                         Ok((stream, bytes)) => {
                             trim_audio_cache(25);
+                            self.waveform.clear();
                             let vol = (self.settings.volume as f32 / 100.0).powi(2);
                             let ext = guess_ext(&stream);
                             self.audio.play(bytes, ext, vol);
@@ -1094,6 +1120,16 @@ impl RiffBoxApp {
                                     .font(FontId::new(11.0, FontFamily::Monospace))
                                     .color(LCD_DIM),
                             );
+                            if deck_btn(ui, "📂", false)
+                                .on_hover_text("Выбрать папку с локальной музыкой")
+                                .clicked()
+                            {
+                                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                    self.settings.local_music_dir =
+                                        folder.to_string_lossy().into_owned();
+                                    changed = true;
+                                }
+                            }
                             if ui
                                 .add(
                                     egui::TextEdit::singleline(&mut self.settings.local_music_dir)
@@ -1159,6 +1195,16 @@ impl RiffBoxApp {
                                     .font(FontId::new(11.0, FontFamily::Monospace))
                                     .color(LCD_DIM),
                             );
+                            if deck_btn(ui, "📂", false)
+                                .on_hover_text("Выбрать папку для сохранения торрентов")
+                                .clicked()
+                            {
+                                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                    self.settings.torrent_dir =
+                                        folder.to_string_lossy().into_owned();
+                                    changed = true;
+                                }
+                            }
                             if ui
                                 .add(
                                     egui::TextEdit::singleline(&mut self.settings.torrent_dir)
@@ -1392,21 +1438,6 @@ fn guess_ext(stream: &AudioStream) -> String {
     }
 }
 
-#[cfg(not(windows))]
-fn id3v2_offset(bytes: &[u8]) -> usize {
-    if bytes.len() >= 10 && bytes.starts_with(b"ID3") {
-        let size = ((bytes[6] as usize & 0x7f) << 21)
-            | ((bytes[7] as usize & 0x7f) << 14)
-            | ((bytes[8] as usize & 0x7f) << 7)
-            | (bytes[9] as usize & 0x7f);
-        let total = 10 + size;
-        if total < bytes.len() {
-            return total;
-        }
-    }
-    0
-}
-
 fn format_mm_ss(secs: u32) -> String {
     format!("{:02}:{:02}", secs / 60, secs % 60)
 }
@@ -1447,40 +1478,66 @@ fn draw_seek_bar(ui: &mut egui::Ui, progress: f32, can_seek: bool) -> Option<f32
     None
 }
 
-fn draw_spectrum(ui: &mut egui::Ui, playing: bool, time: f64) {
-    let desired = Vec2::new(132.0, 34.0);
-    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+fn draw_waveform(
+    ui: &mut egui::Ui,
+    peaks: &[f32],
+    progress: f32,
+    can_seek: bool,
+) -> Option<f32> {
+    let desired = Vec2::new(164.0, 38.0);
+    let sense = if can_seek {
+        egui::Sense::click_and_drag()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, Rounding::same(2.0), LCD_BG);
     painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, BORDER_DARK));
 
-    let bars = 16;
+    let bars = if peaks.is_empty() { 48 } else { peaks.len() };
     let bar_w = (rect.width() - 8.0) / bars as f32;
+    let mid_y = rect.center().y;
+    let max_half_h = (rect.height() - 8.0) * 0.5;
+
     for i in 0..bars {
-        let level = if playing {
-            let phase = time * 7.5 + i as f64 * 0.55;
-            ((phase.sin() * 0.5 + 0.5) * 0.7 + ((phase * 1.9).cos() * 0.5 + 0.5) * 0.3) as f32
-        } else {
-            0.08
-        };
-        let h = (rect.height() - 6.0) * level.clamp(0.06, 1.0);
+        let level = peaks.get(i).copied().unwrap_or(0.08).clamp(0.05, 1.0);
+        let half_h = (max_half_h * level).max(1.5);
         let x0 = rect.left() + 4.0 + i as f32 * bar_w;
-        let x1 = x0 + bar_w - 2.0;
-        let y1 = rect.bottom() - 3.0;
-        let y0 = y1 - h;
-        let color = if level > 0.8 {
-            RUST_ACCENT
-        } else if level > 0.55 {
-            AMBER
+        let x1 = (x0 + bar_w - 1.0).max(x0 + 1.0);
+        let ratio = i as f32 / bars as f32;
+        let color = if peaks.is_empty() {
+            Color32::from_rgb(28, 60, 40)
+        } else if ratio <= progress {
+            if level > 0.8 {
+                RUST_ACCENT
+            } else {
+                AMBER
+            }
         } else {
             LCD_GREEN
         };
         painter.rect_filled(
-            egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)),
+            egui::Rect::from_min_max(
+                egui::pos2(x0, mid_y - half_h),
+                egui::pos2(x1, mid_y + half_h),
+            ),
             Rounding::ZERO,
             color,
         );
     }
+
+    if can_seek {
+        let resp = resp.on_hover_text("Волна трека (клик для перемотки)");
+        if resp.clicked() || resp.dragged() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                return Some(((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
+            }
+        }
+    } else {
+        resp.on_hover_text("Реальная форма волны текущего трека");
+    }
+    None
 }
 
 fn deck_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
@@ -1503,6 +1560,39 @@ fn deck_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
 
 impl eframe::App for RiffBoxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        {
+            taskbar::init_once(self.taskbar_tx.clone(), ctx.clone());
+            while let Ok(action) = self.taskbar_rx.try_recv() {
+                match action {
+                    taskbar::TaskbarAction::Prev => {
+                        if let Some(idx) = self.current_index.or(self.selected) {
+                            if idx > 0 {
+                                self.play_index(idx - 1, ctx);
+                            }
+                        }
+                    }
+                    taskbar::TaskbarAction::PlayPause => match self.play_state {
+                        PlayState::Playing => {
+                            self.audio.pause();
+                            self.play_state = PlayState::Paused;
+                        }
+                        PlayState::Paused => {
+                            self.audio.resume();
+                            self.play_state = PlayState::Playing;
+                        }
+                        PlayState::Stopped => {
+                            if let Some(idx) = self.selected.or(self.current_index) {
+                                self.play_index(idx, ctx);
+                            }
+                        }
+                    },
+                    taskbar::TaskbarAction::Next => {
+                        self.advance_or_refresh_radio(ctx);
+                    }
+                }
+            }
+        }
         self.process_events(ctx);
         self.draw_settings_window(ctx);
 
@@ -1602,7 +1692,13 @@ impl eframe::App for RiffBoxApp {
 
                 ui.add_space(6.0);
 
-                // Main LCD + Spectrum Deck
+                // Main LCD + Waveform Deck
+                let progress = if total_secs > 0 {
+                    (self.elapsed_secs / total_secs as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let can_seek = total_secs > 0 && self.play_state != PlayState::Stopped;
                 egui::Frame::none()
                     .fill(PANEL_BG)
                     .stroke(Stroke::new(1.0_f32, BORDER_DARK))
@@ -1623,11 +1719,13 @@ impl eframe::App for RiffBoxApp {
                                         );
                                     });
                                 ui.add_space(4.0);
-                                draw_spectrum(
-                                    ui,
-                                    self.play_state == PlayState::Playing,
-                                    ctx.input(|i| i.time),
-                                );
+                                if let Some(new_ratio) =
+                                    draw_waveform(ui, &self.waveform, progress, can_seek)
+                                {
+                                    let new_secs = new_ratio * total_secs as f32;
+                                    self.elapsed_secs = new_secs;
+                                    self.audio.seek(new_secs);
+                                }
                             });
 
                             ui.add_space(6.0);
@@ -1777,10 +1875,11 @@ impl eframe::App for RiffBoxApp {
                                 self.spawn_radio(ctx);
                             }
 
-                            if deck_btn(ui, "TOR", false)
+                            if deck_btn(ui, "TOR", !self.torrent_results.is_empty())
                                 .on_hover_text("Показать сохранённые торренты")
                                 .clicked()
                             {
+                                self.torrent_results.clear();
                                 self.prefetch_cache.clear();
                                 self.prefetching.clear();
                                 self.played_indices.clear();
@@ -1789,6 +1888,13 @@ impl eframe::App for RiffBoxApp {
                                 self.playlist = saved;
                                 self.selected = if count > 0 { Some(0) } else { None };
                                 self.status_line = format!("SAVED TORRENTS ({count} TRACKS)");
+                            }
+
+                            if deck_btn(ui, "EQ", self.show_eq || self.settings.eq_enabled)
+                                .on_hover_text("Открыть 5-полосный эквалайзер")
+                                .clicked()
+                            {
+                                self.show_eq = !self.show_eq;
                             }
 
                             ui.with_layout(
@@ -1855,6 +1961,79 @@ impl eframe::App for RiffBoxApp {
                         });
                     });
 
+                if self.show_eq {
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(PANEL_BG)
+                        .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            let mut eq_changed = false;
+                            ui.horizontal(|ui| {
+                                eq_changed |= ui
+                                    .checkbox(
+                                        &mut self.settings.eq_enabled,
+                                        RichText::new("EQ ON")
+                                            .font(FontId::new(11.5, FontFamily::Monospace))
+                                            .color(AMBER),
+                                    )
+                                    .on_hover_text("Включить/выключить 5-полосный эквалайзер")
+                                    .changed();
+                                ui.separator();
+                                for (name, vals) in [
+                                    ("FLAT", [0.0, 0.0, 0.0, 0.0, 0.0]),
+                                    ("ROCK", [4.5, 2.5, -1.0, 3.0, 4.5]),
+                                    ("BASS", [6.5, 4.0, 0.5, -1.0, 0.0]),
+                                    ("VOCAL", [-2.0, 1.0, 4.5, 3.5, 1.0]),
+                                    ("JAZZ", [3.0, 1.5, -1.5, 2.5, 3.5]),
+                                ] {
+                                    if deck_btn(ui, name, false)
+                                        .on_hover_text(format!("Пресет эквалайзера: {name}"))
+                                        .clicked()
+                                    {
+                                        self.settings.eq_enabled = true;
+                                        self.settings.eq_gains = vals;
+                                        eq_changed = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                for (i, label) in EQ_LABELS.iter().enumerate() {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(72.0);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{label} {:+.1}dB",
+                                                self.settings.eq_gains[i]
+                                            ))
+                                            .font(FontId::new(10.0, FontFamily::Monospace))
+                                            .color(LCD_DIM),
+                                        );
+                                        let resp = ui
+                                            .add(
+                                                egui::Slider::new(
+                                                    &mut self.settings.eq_gains[i],
+                                                    -12.0..=12.0,
+                                                )
+                                                .vertical()
+                                                .show_value(false),
+                                            )
+                                            .on_hover_text(format!("Усиление полосы {label}"));
+                                        if resp.changed() {
+                                            eq_changed = true;
+                                        }
+                                    });
+                                }
+                            });
+                            if eq_changed {
+                                self.audio
+                                    .update_eq(self.settings.eq_enabled, self.settings.eq_gains);
+                                self.settings.save();
+                            }
+                        });
+                }
+
                 ui.add_space(8.0);
 
                 // Search Bar
@@ -1891,8 +2070,13 @@ impl eframe::App for RiffBoxApp {
                     .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            let header = if !self.torrent_results.is_empty() {
+                                "TORRENT RELEASES (CLICK TO LOAD TRACKS)"
+                            } else {
+                                "PLAYLIST / DISCOVERY"
+                            };
                             ui.label(
-                                RichText::new("PLAYLIST / DISCOVERY")
+                                RichText::new(header)
                                     .font(FontId::new(11.5, FontFamily::Monospace))
                                     .strong()
                                     .color(AMBER),
@@ -1900,8 +2084,13 @@ impl eframe::App for RiffBoxApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    let count_label = if !self.torrent_results.is_empty() {
+                                        format!("{} TORRENTS", self.torrent_results.len())
+                                    } else {
+                                        format!("{} TRACKS", self.playlist.len())
+                                    };
                                     ui.label(
-                                        RichText::new(format!("{} TRACKS", self.playlist.len()))
+                                        RichText::new(count_label)
                                             .font(FontId::new(11.0, FontFamily::Monospace))
                                             .color(LCD_DIM),
                                     );
@@ -1913,6 +2102,36 @@ impl eframe::App for RiffBoxApp {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                if !self.torrent_results.is_empty() {
+                                    let mut open_link: Option<String> = None;
+                                    for (idx, item) in self.torrent_results.iter().enumerate() {
+                                        let row = format!(
+                                            "{:02}. [{} seeds | {}] {}",
+                                            idx + 1,
+                                            item.seeders,
+                                            item.source,
+                                            item.title
+                                        );
+                                        let resp = ui
+                                            .add(egui::SelectableLabel::new(
+                                                false,
+                                                RichText::new(row)
+                                                    .font(FontId::new(12.0, FontFamily::Monospace))
+                                                    .color(AMBER),
+                                            ))
+                                            .on_hover_text(
+                                                "Нажмите, чтобы загрузить список треков из этой раздачи",
+                                            );
+                                        if resp.clicked() {
+                                            open_link = Some(item.link.clone());
+                                        }
+                                    }
+                                    if let Some(link) = open_link {
+                                        self.spawn_open_torrent(ctx, link);
+                                    }
+                                    return;
+                                }
+
                                 if self.playlist.is_empty() {
                                     ui.label(
                                         RichText::new(
@@ -1976,11 +2195,11 @@ impl eframe::App for RiffBoxApp {
     }
 }
 
-async fn search_best_torrent(
+async fn search_torrent_candidates(
     settings: &AppSettings,
     query: &str,
     proxy_opt: Option<&str>,
-) -> Result<(String, String, Vec<Track>), String> {
+) -> Result<Vec<TorznabItem>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Err("Empty torrent search query".to_string());
@@ -2011,37 +2230,7 @@ async fn search_best_torrent(
             })?;
     }
 
-    let mut set = tokio::task::JoinSet::new();
-    for item in items.into_iter().take(4) {
-        set.spawn(async move {
-            let res = tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                TorrentProvider::list_audio_tracks(&item.link),
-            )
-            .await;
-            (item, res)
-        });
-    }
-
-    let mut last_err = None;
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok((item, Ok(Ok(tracks)))) if !tracks.is_empty() => {
-                set.abort_all();
-                return Ok((
-                    item.link,
-                    format!("TORRENT: {} ({} seeds)", item.title, item.seeders),
-                    tracks,
-                ));
-            }
-            Ok((item, Ok(Ok(_)))) => last_err = Some(format!("No audio files in '{}'", item.title)),
-            Ok((_, Ok(Err(e)))) => last_err = Some(e.to_string()),
-            Ok((_, Err(_))) => last_err = Some("Torrent metadata lookup timed out".to_string()),
-            Err(e) => last_err = Some(e.to_string()),
-        }
-    }
-
-    Err(last_err.unwrap_or_else(|| format!("No torrent results for '{trimmed}'")))
+    Ok(items)
 }
 
 fn main() -> eframe::Result<()> {
@@ -2049,8 +2238,8 @@ fn main() -> eframe::Result<()> {
         .expect("valid icon PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([520.0, 620.0])
-            .with_min_inner_size([460.0, 500.0])
+            .with_inner_size([680.0, 740.0])
+            .with_min_inner_size([600.0, 600.0])
             .with_icon(icon),
         ..Default::default()
     };
@@ -2073,7 +2262,6 @@ mod tests {
         assert_eq!(format_mm_ss(506), "08:26");
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn skips_empty_id3v2_header() {
         let mut buf = vec![0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];

@@ -26,6 +26,8 @@ pub struct AppSettings {
     pub torznab_url: String,
     pub torznab_api_key: String,
     pub torrent_dir: String,
+    pub eq_enabled: bool,
+    pub eq_gains: [f32; 5],
 }
 
 impl Default for AppSettings {
@@ -65,6 +67,8 @@ impl Default for AppSettings {
             torznab_url: String::new(),
             torznab_api_key: String::new(),
             torrent_dir: String::new(),
+            eq_enabled: false,
+            eq_gains: [0.0; 5],
         }
     }
 }
@@ -253,6 +257,8 @@ mod tests {
             torznab_url: String::new(),
             torznab_api_key: String::new(),
             torrent_dir: String::new(),
+            eq_enabled: false,
+            eq_gains: [0.0; 5],
         };
         let json = serde_json::to_string(&s).unwrap();
         let parsed: AppSettings = serde_json::from_str(&json).unwrap();

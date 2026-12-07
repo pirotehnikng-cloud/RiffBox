@@ -14,6 +14,7 @@ embed-ytdlp = ["riffbox-providers/embed-ytdlp"]
 [dependencies]
 eframe.workspace = true
 reqwest.workspace = true
+rfd = "0.15"
 riffbox-core = { path = "../riffbox-core" }
 riffbox-providers = { path = "../riffbox-providers" }
 rodio.workspace = true
@@ -23,9 +24,11 @@ tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
-    "Foundation",
-    "Media_Core",
-    "Media_Playback",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
