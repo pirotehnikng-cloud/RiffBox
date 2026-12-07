@@ -37,7 +37,7 @@ where
 {
     let vec = Vec::<f32>::deserialize(deserializer)?;
     let mut out = [0.0; 10];
-    for (dst, src) in out.iter_mut().zip(vec.into_iter()) {
+    for (dst, src) in out.iter_mut().zip(vec) {
         *dst = src.clamp(-12.0, 12.0);
     }
     Ok(out)
