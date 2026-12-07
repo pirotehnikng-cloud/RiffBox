@@ -19,5 +19,5 @@ pub use listenbrainz::ListenBrainzRecommender;
 pub use local::LocalLibraryProvider;
 pub use musicbrainz::MusicBrainzCatalog;
 pub use promodj::PromoDjProvider;
-pub use torrent::TorrentProvider;
+pub use torrent::{TorrentProvider, TorznabItem};
 pub use ytdlp::{download_ytdlp, is_ytdlp_available, YtDlpProvider};
