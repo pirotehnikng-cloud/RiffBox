@@ -57,7 +57,7 @@ impl AudioEngine {
         ui_tx: Sender<AppEvent>,
         ctx: egui::Context,
         eq_enabled: bool,
-        eq_gains: [f32; 5],
+        eq_gains: [f32; 10],
     ) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCmd>();
         let is_empty = Arc::new(AtomicBool::new(true));
@@ -172,7 +172,7 @@ impl AudioEngine {
         Self { tx, is_empty, eq }
     }
 
-    fn update_eq(&self, enabled: bool, gains: [f32; 5]) {
+    fn update_eq(&self, enabled: bool, gains: [f32; 10]) {
         self.eq.update(enabled, gains);
     }
 
@@ -999,40 +999,42 @@ impl RiffBoxApp {
         let mut close_now = false;
         let mut clear_cache_clicked = false;
 
-        let viewport_id = egui::ViewportId::from_hash_of("riffbox_settings");
-        let builder = egui::ViewportBuilder::default()
-            .with_title("RiffBox — Settings")
-            .with_inner_size([440.0, 460.0])
-            .with_min_inner_size([340.0, 320.0])
-            .with_resizable(true);
-
-        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = CHASSIS_BG;
-            visuals.window_fill = CHASSIS_BG;
-            visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_gray(230));
-            visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-            visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, AMBER);
-            ctx.set_visuals(visuals);
-
-            if ctx.input(|i| i.viewport().close_requested()) {
-                close_now = true;
-            }
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::none()
-                        .fill(CHASSIS_BG)
-                        .inner_margin(egui::Margin::same(12.0)),
-                )
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.label(
-                            RichText::new("ИСТОЧНИКИ (SOURCES)")
-                                .font(FontId::new(12.0, FontFamily::Monospace))
-                                .strong()
-                                .color(AMBER),
-                        );
-                        ui.add_space(4.0);
+        egui::SidePanel::right("riffbox_settings_panel")
+            .resizable(true)
+            .default_width(370.0)
+            .min_width(310.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(CHASSIS_BG)
+                    .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
+                    .inner_margin(egui::Margin::same(10.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("SETTINGS")
+                            .font(FontId::new(13.0, FontFamily::Monospace))
+                            .strong()
+                            .color(RUST_ACCENT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if deck_btn(ui, "✕", false)
+                            .on_hover_text("Закрыть панель настроек")
+                            .clicked()
+                        {
+                            close_now = true;
+                        }
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("ИСТОЧНИКИ (SOURCES)")
+                            .font(FontId::new(12.0, FontFamily::Monospace))
+                            .strong()
+                            .color(AMBER),
+                    );
+                    ui.add_space(4.0);
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.enable_musicbrainz,
@@ -1298,9 +1300,8 @@ impl RiffBoxApp {
                             "github.com/pirotehnikng-cloud/RiffBox",
                             "https://github.com/pirotehnikng-cloud/RiffBox",
                         );
-                    });
                 });
-        });
+            });
 
         if clear_cache_clicked {
             self.prefetch_cache.clear();
@@ -1312,6 +1313,7 @@ impl RiffBoxApp {
         }
         if close_now {
             self.show_settings = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(680.0, 740.0)));
         }
     }
 }
@@ -1661,6 +1663,10 @@ impl eframe::App for RiffBoxApp {
                                         .clicked()
                                     {
                                         self.show_settings = !self.show_settings;
+                                        let target_w = if self.show_settings { 1050.0 } else { 680.0 };
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                            Vec2::new(target_w, 740.0),
+                                        ));
                                     }
                                     if !self.prefetch_cache.is_empty() {
                                         ui.label(
@@ -1886,7 +1892,7 @@ impl eframe::App for RiffBoxApp {
                             }
 
                             if deck_btn(ui, "EQ", self.show_eq || self.settings.eq_enabled)
-                                .on_hover_text("Открыть 5-полосный эквалайзер")
+                                .on_hover_text("Открыть 10-полосный эквалайзер")
                                 .clicked()
                             {
                                 self.show_eq = !self.show_eq;
@@ -1972,15 +1978,16 @@ impl eframe::App for RiffBoxApp {
                                             .font(FontId::new(11.5, FontFamily::Monospace))
                                             .color(AMBER),
                                     )
-                                    .on_hover_text("Включить/выключить 5-полосный эквалайзер")
+                                    .on_hover_text("Включить/выключить 10-полосный эквалайзер")
                                     .changed();
                                 ui.separator();
                                 for (name, vals) in [
-                                    ("FLAT", [0.0, 0.0, 0.0, 0.0, 0.0]),
-                                    ("ROCK", [4.5, 2.5, -1.0, 3.0, 4.5]),
-                                    ("BASS", [6.5, 4.0, 0.5, -1.0, 0.0]),
-                                    ("VOCAL", [-2.0, 1.0, 4.5, 3.5, 1.0]),
-                                    ("JAZZ", [3.0, 1.5, -1.5, 2.5, 3.5]),
+                                    ("FLAT", [0.0; 10]),
+                                    ("ROCK", [5.0, 4.0, 2.5, 0.5, -1.0, -0.5, 1.5, 3.0, 4.5, 5.0]),
+                                    ("BASS", [7.0, 6.0, 4.5, 2.5, 0.5, 0.0, -0.5, -0.5, 0.0, 0.5]),
+                                    ("VOCAL", [-2.5, -1.5, 0.0, 1.5, 3.5, 4.5, 4.0, 2.5, 1.0, 0.0]),
+                                    ("JAZZ", [3.5, 2.5, 1.0, 0.0, -1.5, -1.5, 0.5, 2.0, 3.0, 3.5]),
+                                    ("CLUB", [4.5, 4.0, 2.0, 0.5, 0.0, 1.0, 2.5, 3.5, 4.0, 3.5]),
                                 ] {
                                     if deck_btn(ui, name, false)
                                         .on_hover_text(format!("Пресет эквалайзера: {name}"))
@@ -1996,13 +2003,13 @@ impl eframe::App for RiffBoxApp {
                             ui.horizontal(|ui| {
                                 for (i, label) in EQ_LABELS.iter().enumerate() {
                                     ui.vertical(|ui| {
-                                        ui.set_width(72.0);
+                                        ui.set_width(54.0);
                                         ui.label(
                                             RichText::new(format!(
-                                                "{label} {:+.1}dB",
+                                                "{label}\n{:+.1}",
                                                 self.settings.eq_gains[i]
                                             ))
-                                            .font(FontId::new(10.0, FontFamily::Monospace))
+                                            .font(FontId::new(9.5, FontFamily::Monospace))
                                             .color(LCD_DIM),
                                         );
                                         let resp = ui
@@ -2014,7 +2021,7 @@ impl eframe::App for RiffBoxApp {
                                                 .vertical()
                                                 .show_value(false),
                                             )
-                                            .on_hover_text(format!("Усиление полосы {label}"));
+                                            .on_hover_text(format!("Усиление полосы {label} Hz (дБ)"));
                                         if resp.changed() {
                                             eq_changed = true;
                                         }

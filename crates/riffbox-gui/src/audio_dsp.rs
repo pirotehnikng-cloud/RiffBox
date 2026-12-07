@@ -5,30 +5,31 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const EQ_FREQS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
-pub const EQ_LABELS: [&str; 5] = ["60Hz", "230Hz", "910Hz", "3.6k", "14k"];
+pub const EQ_BANDS: usize = 10;
+pub const EQ_FREQS: [f32; EQ_BANDS] = [
+    31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+];
+pub const EQ_LABELS: [&str; EQ_BANDS] = [
+    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
+];
 
 pub struct EqState {
     pub enabled: AtomicBool,
     /// Gains stored in tenths of dB (e.g. -120..=+120 for -12.0..=+12.0 dB).
-    pub gains_tenth_db: [AtomicI32; 5],
+    pub gains_tenth_db: [AtomicI32; EQ_BANDS],
 }
 
 impl EqState {
-    pub fn new(enabled: bool, gains_db: [f32; 5]) -> Arc<Self> {
+    pub fn new(enabled: bool, gains_db: [f32; EQ_BANDS]) -> Arc<Self> {
         Arc::new(Self {
             enabled: AtomicBool::new(enabled),
-            gains_tenth_db: [
-                AtomicI32::new((gains_db[0] * 10.0).round() as i32),
-                AtomicI32::new((gains_db[1] * 10.0).round() as i32),
-                AtomicI32::new((gains_db[2] * 10.0).round() as i32),
-                AtomicI32::new((gains_db[3] * 10.0).round() as i32),
-                AtomicI32::new((gains_db[4] * 10.0).round() as i32),
-            ],
+            gains_tenth_db: std::array::from_fn(|i| {
+                AtomicI32::new((gains_db[i] * 10.0).round() as i32)
+            }),
         })
     }
 
-    pub fn update(&self, enabled: bool, gains_db: [f32; 5]) {
+    pub fn update(&self, enabled: bool, gains_db: [f32; EQ_BANDS]) {
         self.enabled.store(enabled, Ordering::Relaxed);
         for (slot, db) in self.gains_tenth_db.iter().zip(gains_db.iter()) {
             slot.store(
@@ -38,14 +39,8 @@ impl EqState {
         }
     }
 
-    fn read_gains(&self) -> [i32; 5] {
-        [
-            self.gains_tenth_db[0].load(Ordering::Relaxed),
-            self.gains_tenth_db[1].load(Ordering::Relaxed),
-            self.gains_tenth_db[2].load(Ordering::Relaxed),
-            self.gains_tenth_db[3].load(Ordering::Relaxed),
-            self.gains_tenth_db[4].load(Ordering::Relaxed),
-        ]
+    fn read_gains(&self) -> [i32; EQ_BANDS] {
+        std::array::from_fn(|i| self.gains_tenth_db[i].load(Ordering::Relaxed))
     }
 }
 
@@ -112,8 +107,8 @@ impl Biquad {
 pub struct EqSource<S> {
     inner: S,
     eq: Arc<EqState>,
-    filters: [Biquad; 5],
-    cached_gains: [i32; 5],
+    filters: [Biquad; EQ_BANDS],
+    cached_gains: [i32; EQ_BANDS],
     sample_idx: usize,
     channels: usize,
     sample_rate: f32,
@@ -141,7 +136,7 @@ impl<S: Source<Item = f32>> EqSource<S> {
     fn refresh_if_needed(&mut self) {
         let gains = self.eq.read_gains();
         if gains != self.cached_gains {
-            for i in 0..5 {
+            for i in 0..EQ_BANDS {
                 if gains[i] != self.cached_gains[i] {
                     self.filters[i].update_coeffs(
                         self.sample_rate,

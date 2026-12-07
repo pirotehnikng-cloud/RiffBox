@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Radio Browser live stations
 
+## [0.10.1] - 2026-12-07
+
+### Changed
+- Embed Settings as an inline right-side drawer (`egui::SidePanel::right`) instead of a separate OS window, automatically expanding window width when opened
+- Upgrade Equalizer from 5 bands to 10 bands (`31Hz`–`16kHz`) with 6 presets (`FLAT`, `ROCK`, `BASS`, `VOCAL`, `JAZZ`, `CLUB`) and backwards-compatible settings loading
+
 ## [0.10.0] - 2026-12-07
 
 ### Added

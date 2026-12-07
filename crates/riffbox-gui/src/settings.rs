@@ -27,7 +27,20 @@ pub struct AppSettings {
     pub torznab_api_key: String,
     pub torrent_dir: String,
     pub eq_enabled: bool,
-    pub eq_gains: [f32; 5],
+    #[serde(deserialize_with = "deserialize_eq_gains")]
+    pub eq_gains: [f32; 10],
+}
+
+fn deserialize_eq_gains<'de, D>(deserializer: D) -> Result<[f32; 10], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let vec = Vec::<f32>::deserialize(deserializer)?;
+    let mut out = [0.0; 10];
+    for (dst, src) in out.iter_mut().zip(vec.into_iter()) {
+        *dst = src.clamp(-12.0, 12.0);
+    }
+    Ok(out)
 }
 
 impl Default for AppSettings {
@@ -68,7 +81,7 @@ impl Default for AppSettings {
             torznab_api_key: String::new(),
             torrent_dir: String::new(),
             eq_enabled: false,
-            eq_gains: [0.0; 5],
+            eq_gains: [0.0; 10],
         }
     }
 }
@@ -258,7 +271,7 @@ mod tests {
             torznab_api_key: String::new(),
             torrent_dir: String::new(),
             eq_enabled: false,
-            eq_gains: [0.0; 5],
+            eq_gains: [0.0; 10],
         };
         let json = serde_json::to_string(&s).unwrap();
         let parsed: AppSettings = serde_json::from_str(&json).unwrap();
