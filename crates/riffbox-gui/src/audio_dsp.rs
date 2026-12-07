@@ -238,7 +238,7 @@ pub fn compute_waveform_and_duration(bytes: &[u8], bins: usize) -> (Vec<f32>, Op
             block_max = amp;
         }
         total_samples += 1;
-        if (total_samples as usize) % stride == 0 {
+        if (total_samples as usize).is_multiple_of(stride) {
             raw_peaks.push(block_max);
             block_max = 0.0;
         }
