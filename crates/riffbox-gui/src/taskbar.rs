@@ -1,3 +1,4 @@
+use eframe::egui;
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 use windows::core::w;
