@@ -1478,12 +1478,7 @@ fn draw_seek_bar(ui: &mut egui::Ui, progress: f32, can_seek: bool) -> Option<f32
     None
 }
 
-fn draw_waveform(
-    ui: &mut egui::Ui,
-    peaks: &[f32],
-    progress: f32,
-    can_seek: bool,
-) -> Option<f32> {
+fn draw_waveform(ui: &mut egui::Ui, peaks: &[f32], progress: f32, can_seek: bool) -> Option<f32> {
     let desired = Vec2::new(164.0, 38.0);
     let sense = if can_seek {
         egui::Sense::click_and_drag()

@@ -10,8 +10,8 @@ use windows::Win32::UI::Shell::{
     THUMBBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateIcon, DestroyIcon, FindWindowW, SetWindowLongPtrW, GWLP_WNDPROC,
-    HICON, WM_COMMAND, WNDPROC,
+    CallWindowProcW, CreateIcon, DestroyIcon, FindWindowW, SetWindowLongPtrW, GWLP_WNDPROC, HICON,
+    WM_COMMAND, WNDPROC,
 };
 
 pub const BTN_PREV: u32 = 1001;
