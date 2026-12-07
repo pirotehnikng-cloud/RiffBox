@@ -31,7 +31,10 @@ impl EqState {
     pub fn update(&self, enabled: bool, gains_db: [f32; 5]) {
         self.enabled.store(enabled, Ordering::Relaxed);
         for (slot, db) in self.gains_tenth_db.iter().zip(gains_db.iter()) {
-            slot.store((db.clamp(-12.0, 12.0) * 10.0).round() as i32, Ordering::Relaxed);
+            slot.store(
+                (db.clamp(-12.0, 12.0) * 10.0).round() as i32,
+                Ordering::Relaxed,
+            );
         }
     }
 
