@@ -98,7 +98,7 @@ pub fn export_m3u(path: &Path, tracks: &[Track]) -> Result<(), String> {
     for t in tracks {
         let dur = t.duration_secs.map(|d| d as i64).unwrap_or(-1);
         out.push_str(&format!("#EXTINF:{dur},{} - {}\n", t.artist, t.title));
-        let target = t.mbid.as_deref().unwrap_or_else(|| t.title.as_str());
+        let target = t.mbid.as_deref().unwrap_or(t.title.as_str());
         out.push_str(target);
         out.push('\n');
     }
