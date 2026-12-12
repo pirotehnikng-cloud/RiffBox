@@ -163,6 +163,108 @@ impl TorrentProvider {
         Ok(parse_torznab_xml(&xml))
     }
 
+    /// Optional authenticated search on RuTracker (requires user's RuTracker login/password).
+    pub async fn search_rutracker(
+        query: &str,
+        username: &str,
+        password: &str,
+        proxy_url: Option<&str>,
+    ) -> Result<Vec<TorznabItem>, RiffBoxError> {
+        let user = username.trim();
+        let pass = password.trim();
+        let trimmed = query.trim();
+        if user.is_empty() || pass.is_empty() || trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut builder = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("Mozilla/5.0 RiffBox/0.11");
+        if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let proxy = Proxy::all(url).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+            builder = builder.proxy(proxy);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+
+        let login_resp = client
+            .post("https://rutracker.org/forum/login.php")
+            .form(&[
+                ("login_username", user),
+                ("login_password", pass),
+                ("login", "Вход"),
+            ])
+            .send()
+            .await
+            .map_err(|e| RiffBoxError::Metadata(format!("RuTracker login failed: {e}")))?;
+
+        let cookie_header = login_resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|s| s.split(';').next())
+            .collect::<Vec<_>>()
+            .join("; ");
+
+        if cookie_header.is_empty() {
+            return Err(RiffBoxError::Metadata(
+                "RuTracker login rejected (check credentials or proxy)".to_string(),
+            ));
+        }
+
+        let search_resp = client
+            .get("https://rutracker.org/forum/tracker.php")
+            .header(reqwest::header::COOKIE, &cookie_header)
+            .query(&[("nm", trimmed), ("o", "10"), ("s", "2")])
+            .send()
+            .await
+            .map_err(|e| RiffBoxError::Metadata(format!("RuTracker search failed: {e}")))?;
+
+        if !search_resp.status().is_success() {
+            return Err(RiffBoxError::Metadata(format!(
+                "RuTracker returned HTTP {}",
+                search_resp.status()
+            )));
+        }
+
+        let raw_bytes = search_resp
+            .bytes()
+            .await
+            .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+        let (html, _, _) = encoding_rs::WINDOWS_1251.decode(&raw_bytes);
+        let topics = parse_rutracker_topics(&html);
+
+        let mut items = Vec::new();
+        for (topic_id, title, seeders) in topics.into_iter().take(6) {
+            let topic_url = format!("https://rutracker.org/forum/viewtopic.php?t={topic_id}");
+            if let Ok(resp) = client
+                .get(&topic_url)
+                .header(reqwest::header::COOKIE, &cookie_header)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(bytes) = resp.bytes().await {
+                        let (page, _, _) = encoding_rs::WINDOWS_1251.decode(&bytes);
+                        if let Some(magnet) = extract_magnet_from_html(&page) {
+                            items.push(TorznabItem {
+                                title,
+                                link: magnet,
+                                seeders,
+                                source: "RuTracker".to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        items.sort_by_key(|a| std::cmp::Reverse(a.seeders));
+        Ok(items)
+    }
+
     /// Searches all built-in public audio torrent indexes (Knaben, Bitsearch, APIBay, Nyaa)
     /// concurrently and merges deduplicated results sorted by music relevance and seeders.
     pub async fn search_public(
@@ -390,6 +492,59 @@ async fn fetch_itorrents_cached(magnet: &str) -> Option<Vec<u8>> {
     let bytes = resp.bytes().await.ok()?;
     // Valid bencoded .torrent files always start with 'd'
     (bytes.len() > 32 && bytes[0] == b'd').then(|| bytes.to_vec())
+}
+
+fn parse_rutracker_topics(html: &str) -> Vec<(String, String, u32)> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("viewtopic.php?t=") {
+        let after_id = &rest[pos + 16..];
+        let id_end = after_id
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after_id.len());
+        let topic_id = &after_id[..id_end];
+        if topic_id.is_empty() {
+            rest = after_id;
+            continue;
+        }
+        let after = &after_id[id_end..];
+        let title = if let Some(gt) = after.find('>') {
+            let t_start = &after[gt + 1..];
+            t_start
+                .find("</a>")
+                .map(|lt| t_start[..lt].trim().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let seeders = after
+            .find("seedmed")
+            .and_then(|sp| {
+                let s = &after[sp..];
+                let gt = s.find('>')?;
+                let inner = &s[gt + 1..];
+                let end = inner.find('<')?;
+                let num = inner[..end].trim().replace(',', "");
+                num.parse::<u32>().ok()
+            })
+            .unwrap_or(0);
+        if !title.is_empty() && !out.iter().any(|(id, _, _)| id == topic_id) {
+            out.push((topic_id.to_string(), title, seeders));
+        }
+        rest = after;
+    }
+    out.sort_by_key(|(_, _, s)| std::cmp::Reverse(*s));
+    out
+}
+
+fn extract_magnet_from_html(html: &str) -> Option<String> {
+    let start = html.find("magnet:?xt=urn:btih:")?;
+    let rest = &html[start..];
+    let end = rest
+        .find(['"', '\'', '<', ' ', '\n', '\r'])
+        .unwrap_or(rest.len());
+    let raw = &rest[..end];
+    Some(raw.replace("&amp;", "&"))
 }
 
 fn parse_knaben_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {

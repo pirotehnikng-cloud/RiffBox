@@ -9,6 +9,7 @@ embed-ytdlp = []
 
 [dependencies]
 async-trait.workspace = true
+encoding_rs = "0.8"
 librqbit.workspace = true
 lofty.workspace = true
 reqwest.workspace = true

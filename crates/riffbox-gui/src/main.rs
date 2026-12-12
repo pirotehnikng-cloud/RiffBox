@@ -1040,13 +1040,14 @@ impl RiffBoxApp {
         let mut close_now = false;
         let mut clear_cache_clicked = false;
 
+        let side_bg = apply_theme(ctx, &self.settings.theme);
         egui::SidePanel::right("riffbox_settings_panel")
             .resizable(true)
             .default_width(370.0)
             .min_width(310.0)
             .frame(
                 egui::Frame::none()
-                    .fill(CHASSIS_BG)
+                    .fill(side_bg)
                     .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
                     .inner_margin(egui::Margin::same(10.0)),
             )
@@ -1290,6 +1291,37 @@ impl RiffBoxApp {
                                         .desired_width(ui.available_width())
                                         .hint_text("optional Torznab API key"),
                                 )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("RUTRACKER")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.rutracker_user)
+                                        .desired_width(110.0)
+                                        .hint_text("login"),
+                                )
+                                .on_hover_text("Опциональный логин RuTracker")
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.settings.rutracker_pass)
+                                        .password(true)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("password"),
+                                )
+                                .on_hover_text("Опциональный пароль RuTracker")
                                 .changed()
                             {
                                 changed = true;
@@ -1725,10 +1757,11 @@ impl eframe::App for RiffBoxApp {
             .and_then(|t| t.duration_secs)
             .unwrap_or(0);
 
+        let chassis_bg = apply_theme(ctx, &self.settings.theme);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(CHASSIS_BG)
+                    .fill(chassis_bg)
                     .inner_margin(egui::Margin::same(10.0)),
             )
             .show(ctx, |ui| {
@@ -2565,6 +2598,19 @@ async fn search_torrent_candidates(
 
     let mut items = Vec::new();
     let mut torznab_err = None;
+    if !settings.rutracker_user.trim().is_empty() && !settings.rutracker_pass.trim().is_empty() {
+        match TorrentProvider::search_rutracker(
+            trimmed,
+            &settings.rutracker_user,
+            &settings.rutracker_pass,
+            proxy_opt,
+        )
+        .await
+        {
+            Ok(found) => items.extend(found),
+            Err(e) => torznab_err = Some(e.to_string()),
+        }
+    }
     if !settings.torznab_url.trim().is_empty() {
         match TorrentProvider::search_torznab(
             &settings.torznab_url,
@@ -2574,7 +2620,7 @@ async fn search_torrent_candidates(
         )
         .await
         {
-            Ok(found) => items = found,
+            Ok(found) => items.extend(found),
             Err(e) => torznab_err = Some(e.to_string()),
         }
     }
@@ -2583,12 +2629,66 @@ async fn search_torrent_candidates(
         items = TorrentProvider::search_public(trimmed, proxy_opt)
             .await
             .map_err(|e| match torznab_err {
-                Some(te) => format!("Torznab: {te}; Public: {e}"),
+                Some(te) => format!("RuTracker/Torznab: {te}; Public: {e}"),
                 None => e.to_string(),
             })?;
+    } else if let Ok(public) = TorrentProvider::search_public(trimmed, proxy_opt).await {
+        items.extend(public);
     }
 
     Ok(items)
+}
+
+fn apply_theme(ctx: &egui::Context, theme_id: &str) -> Color32 {
+    let (mut visuals, chassis, panel, extreme, widget_bg, accent, text) = match theme_id {
+        "lcd" => (
+            egui::Visuals::dark(),
+            Color32::from_rgb(10, 24, 16),
+            Color32::from_rgb(7, 18, 12),
+            Color32::from_rgb(4, 12, 8),
+            Color32::from_rgb(18, 42, 28),
+            Color32::from_rgb(0, 255, 110),
+            Color32::from_rgb(190, 255, 210),
+        ),
+        "amber" => (
+            egui::Visuals::dark(),
+            Color32::from_rgb(28, 20, 12),
+            Color32::from_rgb(22, 14, 8),
+            Color32::from_rgb(14, 9, 4),
+            Color32::from_rgb(48, 34, 20),
+            Color32::from_rgb(255, 176, 0),
+            Color32::from_rgb(255, 224, 175),
+        ),
+        "light" => (
+            egui::Visuals::light(),
+            Color32::from_rgb(232, 235, 240),
+            Color32::from_rgb(245, 247, 250),
+            Color32::from_rgb(255, 255, 255),
+            Color32::from_rgb(218, 222, 230),
+            Color32::from_rgb(224, 90, 43),
+            Color32::from_rgb(24, 28, 36),
+        ),
+        _ => (
+            egui::Visuals::dark(),
+            CHASSIS_BG,
+            PANEL_BG,
+            LCD_BG,
+            Color32::from_rgb(44, 47, 58),
+            AMBER,
+            Color32::from_gray(235),
+        ),
+    };
+    visuals.panel_fill = panel;
+    visuals.window_fill = chassis;
+    visuals.extreme_bg_color = extreme;
+    visuals.override_text_color = Some(text);
+    visuals.widgets.inactive.bg_fill = widget_bg;
+    visuals.widgets.hovered.bg_fill = widget_bg.linear_multiply(1.15);
+    visuals.widgets.active.bg_fill = accent;
+    visuals.selection.bg_fill = accent.linear_multiply(0.35);
+    visuals.selection.stroke = Stroke::new(1.0_f32, accent);
+    ctx.set_visuals(visuals);
+    chassis
 }
 
 async fn check_github_update(proxy_opt: Option<&str>) -> Result<Option<String>, String> {

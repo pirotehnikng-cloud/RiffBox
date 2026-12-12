@@ -8,7 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Planned
-- Optional RuTracker login integration and Telegram MTProto source
+- Telegram MTProto source
+
+## [0.11.1] - 2026-12-12
+
+### Added
+- Optional authenticated **RuTracker** search (`RUTRACKER` login/password fields in Settings, Windows-1251 decoding via `encoding_rs`, merged into torrent search results)
+
+### Fixed
+- Dynamically apply selected color palette (`DARK`, `LCD`, `AMBER`, `LIGHT`) across panels, widgets, text, and accents via `apply_theme`
 
 ## [0.11.0] - 2026-12-12
 
