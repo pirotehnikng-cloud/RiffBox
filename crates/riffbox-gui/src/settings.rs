@@ -29,6 +29,12 @@ pub struct AppSettings {
     pub eq_enabled: bool,
     #[serde(deserialize_with = "deserialize_eq_gains")]
     pub eq_gains: [f32; 10],
+    pub custom_eq_presets: Vec<(String, [f32; 10])>,
+    pub normalize_volume: bool,
+    pub spectrum_mode: bool,
+    pub theme: String,
+    pub window_width: f32,
+    pub window_height: f32,
 }
 
 fn deserialize_eq_gains<'de, D>(deserializer: D) -> Result<[f32; 10], D::Error>
@@ -82,6 +88,12 @@ impl Default for AppSettings {
             torrent_dir: String::new(),
             eq_enabled: false,
             eq_gains: [0.0; 10],
+            custom_eq_presets: Vec::new(),
+            normalize_volume: true,
+            spectrum_mode: false,
+            theme: "classic".to_string(),
+            window_width: 680.0,
+            window_height: 740.0,
         }
     }
 }
@@ -272,6 +284,12 @@ mod tests {
             torrent_dir: String::new(),
             eq_enabled: false,
             eq_gains: [0.0; 10],
+            custom_eq_presets: Vec::new(),
+            normalize_volume: true,
+            spectrum_mode: false,
+            theme: "classic".to_string(),
+            window_width: 680.0,
+            window_height: 740.0,
         };
         let json = serde_json::to_string(&s).unwrap();
         let parsed: AppSettings = serde_json::from_str(&json).unwrap();

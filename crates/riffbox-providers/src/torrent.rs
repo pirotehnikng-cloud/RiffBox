@@ -87,12 +87,14 @@ impl TorrentProvider {
             let bytes = std::fs::read(source)
                 .map_err(|e| RiffBoxError::Metadata(format!("failed to read .torrent: {e}")))?;
             AddTorrent::from_bytes(bytes)
+        } else if let Some(cached) = fetch_itorrents_cached(source).await {
+            AddTorrent::from_bytes(cached)
         } else {
             AddTorrent::from_url(source)
         };
 
         let resp = tokio::time::timeout(
-            Duration::from_secs(12),
+            Duration::from_secs(30),
             session.add_torrent(add, Some(opts)),
         )
         .await
@@ -371,6 +373,23 @@ fn extract_btih(magnet: &str) -> Option<String> {
     let rest = &lower[pos + 12..];
     let hash = rest.split('&').next().unwrap_or(rest).trim();
     (!hash.is_empty()).then(|| hash.to_string())
+}
+
+async fn fetch_itorrents_cached(magnet: &str) -> Option<Vec<u8>> {
+    let hash = extract_btih(magnet)?.to_uppercase();
+    let url = format!("https://itorrents.org/torrent/{hash}.torrent");
+    let client = Client::builder()
+        .timeout(Duration::from_secs(4))
+        .user_agent("RiffBox/0.11")
+        .build()
+        .ok()?;
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    // Valid bencoded .torrent files always start with 'd'
+    (bytes.len() > 32 && bytes[0] == b'd').then(|| bytes.to_vec())
 }
 
 fn parse_knaben_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {

@@ -2,20 +2,23 @@
 
 mod audio_dsp;
 mod dash;
+mod library;
 mod settings;
 #[cfg(windows)]
 mod taskbar;
 
 use audio_dsp::{compute_waveform_and_duration, id3v2_offset, EqSource, EqState, EQ_LABELS};
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
+use library::{export_m3u, import_m3u, FavoritesStore, HistoryStore};
 use reqwest::{Client, Proxy};
 use riffbox_core::{
     AudioProvider, AudioStream, MetadataCatalog, ProviderChain, QualityPreset, Recommender, Track,
 };
 use riffbox_providers::{
-    download_ytdlp, is_ytdlp_available, ArchiveProvider, AudiusProvider, BandcampProvider,
-    DeezerProvider, LastFmRecommender, ListenBrainzRecommender, LocalLibraryProvider,
-    MusicBrainzCatalog, PromoDjProvider, TorrentProvider, TorznabItem, YtDlpProvider,
+    download_ytdlp, fetch_lyrics, is_ytdlp_available, search_radio_stations, strip_lrc_timestamps,
+    ArchiveProvider, AudiusProvider, BandcampProvider, DeezerProvider, LastFmRecommender,
+    ListenBrainzRecommender, LocalLibraryProvider, MusicBrainzCatalog, PromoDjProvider,
+    TorrentProvider, TorznabItem, YtDlpProvider,
 };
 use rodio::{Decoder, OutputStream, Sink, Source};
 use settings::{clear_audio_cache, trim_audio_cache, AppSettings, TorrentLibrary};
@@ -235,6 +238,8 @@ enum AppEvent {
         result: Option<(AudioStream, Vec<u8>)>,
     },
     YtDlpInstalled(Result<String, String>),
+    LyricsLoaded(Result<String, String>),
+    UpdateChecked(Result<Option<String>, String>),
     AudioError(String),
 }
 
@@ -253,8 +258,15 @@ struct RiffBoxApp {
     query: String,
     settings: AppSettings,
     torrent_lib: TorrentLibrary,
+    favorites: FavoritesStore,
+    history: HistoryStore,
     show_settings: bool,
     show_eq: bool,
+    show_lyrics: bool,
+    lyrics_text: String,
+    eq_preset_name: String,
+    update_status: String,
+    current_audio_bytes: Option<(Vec<u8>, String)>,
     waveform: Vec<f32>,
     torrent_results: Vec<TorznabItem>,
     playlist: Vec<Track>,
@@ -308,8 +320,15 @@ impl RiffBoxApp {
             query: "Dire Straits".to_string(),
             settings,
             torrent_lib: TorrentLibrary::load(),
+            favorites: FavoritesStore::load(),
+            history: HistoryStore::load(),
             show_settings: false,
             show_eq: false,
+            show_lyrics: false,
+            lyrics_text: String::new(),
+            eq_preset_name: String::new(),
+            update_status: String::new(),
+            current_audio_bytes: None,
             waveform: Vec::new(),
             torrent_results: Vec::new(),
             playlist: Vec::new(),
@@ -379,6 +398,11 @@ impl RiffBoxApp {
                     ctx.request_repaint();
                     return;
                 }
+            } else if let Some(q) = query.strip_prefix("radio:") {
+                source = "RADIO BROWSER";
+                res = search_radio_stations(q.trim(), 20, proxy_opt)
+                    .await
+                    .map_err(|e| e.to_string());
             } else if let Some(q) = query.strip_prefix("audius:") {
                 source = "AUDIUS";
                 res = match AudiusProvider::new(proxy_opt) {
@@ -934,6 +958,8 @@ impl RiffBoxApp {
                             self.waveform.clear();
                             let vol = (self.settings.volume as f32 / 100.0).powi(2);
                             let ext = guess_ext(&stream);
+                            self.history.record(&track);
+                            self.current_audio_bytes = Some((bytes.clone(), ext.clone()));
                             self.audio.play(bytes, ext, vol);
                             self.current_index = Some(index);
                             self.play_state = PlayState::Playing;
@@ -982,6 +1008,21 @@ impl RiffBoxApp {
                         }
                     }
                 }
+                AppEvent::LyricsLoaded(res) => match res {
+                    Ok(text) => self.lyrics_text = text,
+                    Err(err) => self.lyrics_text = format!("Текст не найден: {err}"),
+                },
+                AppEvent::UpdateChecked(res) => match res {
+                    Ok(Some(tag)) => {
+                        self.update_status = format!("Доступна новая версия: {tag}");
+                    }
+                    Ok(None) => {
+                        self.update_status = "У вас последняя версия.".to_string();
+                    }
+                    Err(err) => {
+                        self.update_status = format!("Ошибка проверки: {err}");
+                    }
+                },
                 AppEvent::AudioError(err) => {
                     self.busy = false;
                     self.play_state = PlayState::Stopped;
@@ -1257,17 +1298,71 @@ impl RiffBoxApp {
                         ui.add_space(6.0);
                         changed |= ui
                             .checkbox(
+                                &mut self.settings.normalize_volume,
+                                RichText::new("Нормализация громкости (ReplayGain)")
+                                    .color(Color32::from_gray(235)),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
                                 &mut self.settings.clear_cache_on_exit,
                                 RichText::new("Очищать кэш при выходе (не копить треки)")
                                     .color(Color32::from_gray(235)),
                             )
                             .changed();
                         ui.add_space(4.0);
-                        if deck_btn(ui, "CLEAR AUDIO CACHE", false)
-                            .on_hover_text("Удалить скачанные треки из временного кэша")
-                            .clicked()
-                        {
-                            clear_cache_clicked = true;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("THEME")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
+                            );
+                            for (id, label) in [
+                                ("classic", "DARK"),
+                                ("lcd", "LCD"),
+                                ("amber", "AMBER"),
+                                ("light", "LIGHT"),
+                            ] {
+                                if deck_btn(ui, label, self.settings.theme == id)
+                                    .on_hover_text(format!("Тема оформления: {label}"))
+                                    .clicked()
+                                {
+                                    self.settings.theme = id.to_string();
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if deck_btn(ui, "CLEAR AUDIO CACHE", false)
+                                .on_hover_text("Удалить скачанные треки из временного кэша")
+                                .clicked()
+                            {
+                                clear_cache_clicked = true;
+                            }
+                            if deck_btn(ui, "CHECK UPDATES", false)
+                                .on_hover_text("Проверить новую версию на GitHub Releases")
+                                .clicked()
+                            {
+                                self.update_status = "Проверка...".to_string();
+                                let tx = self.tx.clone();
+                                let ctx_c = ctx.clone();
+                                let proxy_url = self.settings.proxy_url.clone();
+                                self.rt.spawn(async move {
+                                    let proxy_opt = (!proxy_url.trim().is_empty())
+                                        .then_some(proxy_url.as_str());
+                                    let res = check_github_update(proxy_opt).await;
+                                    let _ = tx.send(AppEvent::UpdateChecked(res));
+                                    ctx_c.request_repaint();
+                                });
+                            }
+                        });
+                        if !self.update_status.is_empty() {
+                            ui.label(
+                                RichText::new(&self.update_status)
+                                    .font(FontId::new(10.5, FontFamily::Monospace))
+                                    .color(LCD_GREEN),
+                            );
                         }
 
                         ui.add_space(8.0);
@@ -1898,6 +1993,123 @@ impl eframe::App for RiffBoxApp {
                                 self.show_eq = !self.show_eq;
                             }
 
+                            if deck_btn(ui, "LYR", self.show_lyrics)
+                                .on_hover_text("Показать текст текущей песни (lrclib.net)")
+                                .clicked()
+                            {
+                                self.show_lyrics = !self.show_lyrics;
+                                if self.show_lyrics {
+                                    if let Some(t) = self
+                                        .current_index
+                                        .and_then(|i| self.playlist.get(i))
+                                        .cloned()
+                                    {
+                                        self.lyrics_text = "Загрузка текста...".to_string();
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        let proxy_url = self.settings.proxy_url.clone();
+                                        self.rt.spawn(async move {
+                                            let proxy_opt = (!proxy_url.trim().is_empty())
+                                                .then_some(proxy_url.as_str());
+                                            let res = fetch_lyrics(&t.artist, &t.title, proxy_opt)
+                                                .await
+                                                .map(|lr| {
+                                                    if let Some(p) = lr.plain {
+                                                        p
+                                                    } else if let Some(s) = lr.synced {
+                                                        strip_lrc_timestamps(&s)
+                                                    } else {
+                                                        "Текст не найден.".to_string()
+                                                    }
+                                                })
+                                                .map_err(|e| e.to_string());
+                                            let _ = tx.send(AppEvent::LyricsLoaded(res));
+                                            ctx_c.request_repaint();
+                                        });
+                                    } else {
+                                        self.lyrics_text = "Сначала включите трек.".to_string();
+                                    }
+                                }
+                            }
+
+                            if deck_btn(ui, "FAV", false)
+                                .on_hover_text("Показать избранные треки")
+                                .clicked()
+                            {
+                                self.torrent_results.clear();
+                                self.prefetch_cache.clear();
+                                self.prefetching.clear();
+                                self.played_indices.clear();
+                                let count = self.favorites.tracks.len();
+                                self.playlist = self.favorites.tracks.clone();
+                                self.selected = if count > 0 { Some(0) } else { None };
+                                self.status_line = format!("FAVORITES ({count} TRACKS)");
+                            }
+
+                            if deck_btn(ui, "HIST", false)
+                                .on_hover_text("История прослушиваний")
+                                .clicked()
+                            {
+                                self.torrent_results.clear();
+                                self.prefetch_cache.clear();
+                                self.prefetching.clear();
+                                self.played_indices.clear();
+                                let count = self.history.tracks.len();
+                                self.playlist = self.history.tracks.clone();
+                                self.selected = if count > 0 { Some(0) } else { None };
+                                self.status_line = format!("HISTORY ({count} TRACKS)");
+                            }
+
+                            if deck_btn(ui, "LIVE", false)
+                                .on_hover_text("Онлайн-радиостанции (Radio Browser)")
+                                .clicked()
+                            {
+                                let q = self.query.trim().to_string();
+                                self.busy = true;
+                                self.status_line = "LOADING LIVE RADIO STATIONS...".to_string();
+                                let tx = self.tx.clone();
+                                let ctx_c = ctx.clone();
+                                let proxy_url = self.settings.proxy_url.clone();
+                                self.rt.spawn(async move {
+                                    let proxy_opt = (!proxy_url.trim().is_empty())
+                                        .then_some(proxy_url.as_str());
+                                    let res = search_radio_stations(&q, 20, proxy_opt)
+                                        .await
+                                        .map_err(|e| e.to_string());
+                                    let _ = tx.send(AppEvent::TracksLoaded {
+                                        label: "RADIO BROWSER".to_string(),
+                                        tracks: res,
+                                    });
+                                    ctx_c.request_repaint();
+                                });
+                            }
+
+                            if deck_btn(ui, "💾", self.current_audio_bytes.is_some())
+                                .on_hover_text("Сохранить текущий трек в файл")
+                                .clicked()
+                            {
+                                if let Some((bytes, ext)) = &self.current_audio_bytes {
+                                    let suggested = current_track
+                                        .as_ref()
+                                        .map(|t| format!("{} - {}.{}", t.artist, t.title, ext))
+                                        .unwrap_or_else(|| format!("track.{ext}"));
+                                    if let Some(dest) = rfd::FileDialog::new()
+                                        .set_file_name(&suggested)
+                                        .save_file()
+                                    {
+                                        match std::fs::write(&dest, bytes) {
+                                            Ok(()) => {
+                                                self.status_line =
+                                                    format!("SAVED: {}", dest.display());
+                                            }
+                                            Err(e) => {
+                                                self.status_line = format!("SAVE ERROR: {e}");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -2033,6 +2245,78 @@ impl eframe::App for RiffBoxApp {
                                     .update_eq(self.settings.eq_enabled, self.settings.eq_gains);
                                 self.settings.save();
                             }
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.eq_preset_name)
+                                        .desired_width(130.0)
+                                        .hint_text("Имя пресета..."),
+                                );
+                                if deck_btn(ui, "SAVE EQ", false)
+                                    .on_hover_text("Сохранить текущий эквалайзер как пресет")
+                                    .clicked()
+                                {
+                                    let name = self.eq_preset_name.trim().to_string();
+                                    if !name.is_empty() {
+                                        self.settings.custom_eq_presets.retain(|(n, _)| n != &name);
+                                        self.settings
+                                            .custom_eq_presets
+                                            .push((name, self.settings.eq_gains));
+                                        self.eq_preset_name.clear();
+                                        self.settings.save();
+                                    }
+                                }
+                                let mut remove_idx: Option<usize> = None;
+                                for (i, (name, vals)) in
+                                    self.settings.custom_eq_presets.clone().iter().enumerate()
+                                {
+                                    if deck_btn(ui, name, false)
+                                        .on_hover_text("Применить пользовательский пресет")
+                                        .clicked()
+                                    {
+                                        self.settings.eq_enabled = true;
+                                        self.settings.eq_gains = *vals;
+                                        self.audio.update_eq(true, *vals);
+                                        self.settings.save();
+                                    }
+                                    if deck_btn(ui, "×", false)
+                                        .on_hover_text("Удалить пресет")
+                                        .clicked()
+                                    {
+                                        remove_idx = Some(i);
+                                    }
+                                }
+                                if let Some(idx) = remove_idx {
+                                    self.settings.custom_eq_presets.remove(idx);
+                                    self.settings.save();
+                                }
+                            });
+                        });
+                }
+
+                if self.show_lyrics {
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(LCD_BG)
+                        .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("LYRICS (LRCLIB.NET)")
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .strong()
+                                    .color(AMBER),
+                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt("lyrics_scroll")
+                                .max_height(140.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(&self.lyrics_text)
+                                            .font(FontId::new(11.5, FontFamily::Monospace))
+                                            .color(LCD_GREEN),
+                                    );
+                                });
                         });
                 }
 
@@ -2096,6 +2380,50 @@ impl eframe::App for RiffBoxApp {
                                             .font(FontId::new(11.0, FontFamily::Monospace))
                                             .color(LCD_DIM),
                                     );
+                                    if deck_btn(ui, "M3U OUT", false)
+                                        .on_hover_text("Экспортировать плейлист в .m3u")
+                                        .clicked()
+                                    {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("M3U Playlist", &["m3u", "m3u8"])
+                                            .set_file_name("riffbox.m3u")
+                                            .save_file()
+                                        {
+                                            match export_m3u(&path, &self.playlist) {
+                                                Ok(()) => {
+                                                    self.status_line =
+                                                        format!("EXPORTED: {}", path.display());
+                                                }
+                                                Err(e) => {
+                                                    self.status_line = format!("EXPORT ERROR: {e}");
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if deck_btn(ui, "M3U IN", false)
+                                        .on_hover_text("Импортировать плейлист из .m3u")
+                                        .clicked()
+                                    {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("M3U Playlist", &["m3u", "m3u8"])
+                                            .pick_file()
+                                        {
+                                            match import_m3u(&path) {
+                                                Ok(tracks) => {
+                                                    let count = tracks.len();
+                                                    self.torrent_results.clear();
+                                                    self.playlist = tracks;
+                                                    self.selected =
+                                                        if count > 0 { Some(0) } else { None };
+                                                    self.status_line =
+                                                        format!("IMPORTED M3U ({count} TRACKS)");
+                                                }
+                                                Err(e) => {
+                                                    self.status_line = format!("IMPORT ERROR: {e}");
+                                                }
+                                            }
+                                        }
+                                    }
                                 },
                             );
                         });
@@ -2146,9 +2474,11 @@ impl eframe::App for RiffBoxApp {
                                 }
 
                                 let mut clicked_play: Option<usize> = None;
+                                let mut toggle_fav: Option<usize> = None;
                                 for (idx, track) in self.playlist.iter().enumerate() {
                                     let is_selected = self.selected == Some(idx);
                                     let is_current = self.current_index == Some(idx);
+                                    let is_fav = self.favorites.contains(track);
                                     let dur = track
                                         .duration_secs
                                         .map(format_mm_ss)
@@ -2173,21 +2503,47 @@ impl eframe::App for RiffBoxApp {
                                     } else {
                                         LCD_GREEN
                                     };
-                                    let label = egui::SelectableLabel::new(
-                                        is_selected,
-                                        RichText::new(row_text)
-                                            .font(FontId::new(12.0, FontFamily::Monospace))
-                                            .color(color),
-                                    );
-                                    let resp = ui.add(label);
-                                    if resp.clicked() {
-                                        self.selected = Some(idx);
-                                    }
-                                    if resp.double_clicked() {
-                                        clicked_play = Some(idx);
-                                    }
+                                    ui.horizontal(|ui| {
+                                        let star = if is_fav { "★" } else { "☆" };
+                                        let star_color = if is_fav { AMBER } else { LCD_DIM };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(star)
+                                                        .font(FontId::new(
+                                                            12.0,
+                                                            FontFamily::Monospace,
+                                                        ))
+                                                        .color(star_color),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text("Добавить/убрать из избранного")
+                                            .clicked()
+                                        {
+                                            toggle_fav = Some(idx);
+                                        }
+                                        let label = egui::SelectableLabel::new(
+                                            is_selected,
+                                            RichText::new(row_text)
+                                                .font(FontId::new(12.0, FontFamily::Monospace))
+                                                .color(color),
+                                        );
+                                        let resp = ui.add(label);
+                                        if resp.clicked() {
+                                            self.selected = Some(idx);
+                                        }
+                                        if resp.double_clicked() {
+                                            clicked_play = Some(idx);
+                                        }
+                                    });
                                 }
 
+                                if let Some(idx) = toggle_fav {
+                                    if let Some(t) = self.playlist.get(idx) {
+                                        self.favorites.toggle(t);
+                                    }
+                                }
                                 if let Some(idx) = clicked_play {
                                     self.play_index(idx, ctx);
                                 }
@@ -2235,12 +2591,47 @@ async fn search_torrent_candidates(
     Ok(items)
 }
 
+async fn check_github_update(proxy_opt: Option<&str>) -> Result<Option<String>, String> {
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent("RiffBox-Updater");
+    if let Some(url) = proxy_opt.map(str::trim).filter(|s| !s.is_empty()) {
+        let proxy = Proxy::all(url).map_err(|e| e.to_string())?;
+        builder = builder.proxy(proxy);
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
+    let resp = client
+        .get("https://api.github.com/repos/pirotehnikng-cloud/RiffBox/releases/latest")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    let tag = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+    if !tag.is_empty() && tag != current {
+        Ok(Some(tag.to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    let saved = AppSettings::load();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/riffbox.png"))
         .expect("valid icon PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([680.0, 740.0])
+            .with_inner_size([
+                saved.window_width.clamp(600.0, 1800.0),
+                saved.window_height.clamp(600.0, 1200.0),
+            ])
             .with_min_inner_size([600.0, 600.0])
             .with_icon(icon),
         ..Default::default()

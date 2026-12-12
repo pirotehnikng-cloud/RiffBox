@@ -8,7 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Planned
-- Radio Browser live stations
+- Optional RuTracker login integration and Telegram MTProto source
+
+## [0.11.0] - 2026-12-12
+
+### Added
+- Radio Browser live stations (`LIVE` button and `radio:<query>` search)
+- Synced/plain lyrics viewer (`LYR` button powered by `lrclib.net`)
+- Favorites (`FAV` / `★`), listening History (`HIST`), and `.m3u`/`.m3u8` playlist import/export (`M3U IN` / `M3U OUT`)
+- Fast `.torrent` cache lookup (`itorrents.org`) with 30s `librqbit` metadata fallback timeout
+- Custom 10-band EQ presets (`SAVE EQ` / delete), `ReplayGain` normalization setting, and theme selector (`DARK`, `LCD`, `AMBER`, `LIGHT`)
+- Save current audio track button (`💾`), GitHub Releases update checker (`CHECK UPDATES`), and persistent window size
 
 ## [0.10.1] - 2026-12-07
 
