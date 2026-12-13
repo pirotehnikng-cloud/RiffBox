@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Telegram MTProto source
 
+## [0.11.4] - 2026-12-13
+
+### Fixed
+- Set `disable_dht_persistence: true` via `Session::new_with_opts` in `librqbit` sessions to eliminate `error initializing persistent DHT`
+- Move `LYR`, `FAV`, `HIST`, `LIVE`, and `💾` buttons onto a second toolbar row so they never overlap with the `VOL` slider
+
 ## [0.11.3] - 2026-12-13
 
 ### Fixed

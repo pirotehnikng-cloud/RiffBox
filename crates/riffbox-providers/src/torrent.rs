@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
+use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session, SessionOptions};
 use reqwest::{Client, Proxy};
 use riffbox_core::{AudioProvider, AudioStream, QualityPreset, RiffBoxError, Track};
 use serde::Deserialize;
@@ -19,7 +19,11 @@ async fn get_session() -> Result<Arc<Session>, RiffBoxError> {
         .get_or_try_init(|| async {
             let root = torrent_root_dir();
             let _ = std::fs::create_dir_all(&root);
-            tokio::time::timeout(Duration::from_secs(10), Session::new(root))
+            let opts = SessionOptions {
+                disable_dht_persistence: true,
+                ..Default::default()
+            };
+            tokio::time::timeout(Duration::from_secs(10), Session::new_with_opts(root, opts))
                 .await
                 .map_err(|_| RiffBoxError::Provider("librqbit init timed out".to_string()))?
                 .map_err(|e| RiffBoxError::Provider(format!("librqbit init failed: {e}")))
@@ -914,7 +918,14 @@ impl AudioProvider for TorrentProvider {
 
         // Use an isolated session per track download so librqbit never returns AlreadyManaged
         // with a previous track's output_folder or only_files selection.
-        let session = tokio::time::timeout(Duration::from_secs(15), Session::new(out_dir.clone()))
+        let session_opts = SessionOptions {
+            disable_dht_persistence: true,
+            ..Default::default()
+        };
+        let session = tokio::time::timeout(
+            Duration::from_secs(15),
+            Session::new_with_opts(out_dir.clone(), session_opts),
+        )
             .await
             .map_err(|_| RiffBoxError::Provider("librqbit init timed out".to_string()))?
             .map_err(|e| RiffBoxError::Provider(format!("librqbit init failed: {e}")))?;

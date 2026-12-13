@@ -2042,6 +2042,33 @@ impl eframe::App for RiffBoxApp {
                                 self.show_eq = !self.show_eq;
                             }
 
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let vol_resp = ui
+                                        .add(
+                                            egui::Slider::new(&mut self.settings.volume, 0..=100)
+                                                .show_value(false)
+                                                .trailing_fill(true),
+                                        )
+                                        .on_hover_text("Громкость");
+                                    if vol_resp.changed() {
+                                        let vol = (self.settings.volume as f32 / 100.0).powi(2);
+                                        self.audio.set_volume(vol);
+                                        self.settings.save();
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("VOL {}%", self.settings.volume))
+                                            .font(FontId::new(11.0, FontFamily::Monospace))
+                                            .color(Color32::LIGHT_GRAY),
+                                    );
+                                },
+                            );
+                        });
+
+                        ui.add_space(4.0);
+
+                        ui.horizontal(|ui| {
                             if deck_btn(ui, "LYR", self.show_lyrics)
                                 .on_hover_text("Показать текст текущей песни (lrclib.net)")
                                 .clicked()
@@ -2158,29 +2185,6 @@ impl eframe::App for RiffBoxApp {
                                     }
                                 }
                             }
-
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let vol_resp = ui
-                                        .add(
-                                            egui::Slider::new(&mut self.settings.volume, 0..=100)
-                                                .show_value(false)
-                                                .trailing_fill(true),
-                                        )
-                                        .on_hover_text("Громкость");
-                                    if vol_resp.changed() {
-                                        let vol = (self.settings.volume as f32 / 100.0).powi(2);
-                                        self.audio.set_volume(vol);
-                                        self.settings.save();
-                                    }
-                                    ui.label(
-                                        RichText::new(format!("VOL {}%", self.settings.volume))
-                                            .font(FontId::new(11.0, FontFamily::Monospace))
-                                            .color(Color32::LIGHT_GRAY),
-                                    );
-                                },
-                            );
                         });
 
                         ui.add_space(6.0);
