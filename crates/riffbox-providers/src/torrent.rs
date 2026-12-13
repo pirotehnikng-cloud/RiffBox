@@ -868,6 +868,36 @@ fn find_first_audio_file(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn find_audio_file_matching(dir: &Path, title: &str) -> Option<PathBuf> {
+    let needle = title.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_audio_file_matching(&path, title) {
+                return Some(found);
+            }
+        } else if path.to_str().is_some_and(is_audio_file)
+            && std::fs::metadata(&path)
+                .map(|m| m.len() > 1024)
+                .unwrap_or(false)
+        {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if stem.contains(&needle) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
 fn is_valid_audio_file(path: &Path) -> bool {
     let Ok(mut f) = std::fs::File::open(path) else {
         return false;
@@ -900,11 +930,11 @@ impl AudioProvider for TorrentProvider {
         };
 
         let base_dir = self.download_dir.clone().unwrap_or_else(torrent_root_dir);
-        let out_dir = base_dir.join(format!("t_{:016x}_{file_idx}", fnv1a_64(source)));
+        let out_dir = base_dir.join(format!("t_{:016x}", fnv1a_64(source)));
         let _ = std::fs::create_dir_all(&out_dir);
 
         // Return immediately if this exact track file was already downloaded earlier.
-        if let Some(cached_path) = find_first_audio_file(&out_dir) {
+        if let Some(cached_path) = find_audio_file_matching(&out_dir, &track.title) {
             if is_valid_audio_file(&cached_path) {
                 let codec = codec_from_name(&cached_path.to_string_lossy());
                 return Ok(Some(AudioStream {
@@ -916,20 +946,9 @@ impl AudioProvider for TorrentProvider {
             }
         }
 
-        // Use an isolated session per track download so librqbit never returns AlreadyManaged
-        // with a previous track's output_folder or only_files selection.
-        let session_opts = SessionOptions {
-            dht: None,
-            persistence: None,
-            ..Default::default()
-        };
-        let session = tokio::time::timeout(
-            Duration::from_secs(15),
-            Session::new_with_opts(out_dir.clone(), session_opts),
-        )
-        .await
-        .map_err(|_| RiffBoxError::Provider("librqbit init timed out".to_string()))?
-        .map_err(|e| RiffBoxError::Provider(format!("librqbit init failed: {e}")))?;
+        // Reuse the shared DHT-enabled session (with persistence disabled) so peers stay warm
+        // and switch the selected file via update_only_files when AlreadyManaged.
+        let session = get_session().await?;
 
         let opts = AddTorrentOptions {
             overwrite: true,
@@ -956,20 +975,35 @@ impl AudioProvider for TorrentProvider {
         .map_err(|_| RiffBoxError::Provider("torrent add timed out (no peers/DHT)".to_string()))?
         .map_err(|e| RiffBoxError::Provider(format!("torrent add failed: {e}")))?;
 
-        let Some(handle) = resp.into_handle() else {
-            return Err(RiffBoxError::Provider(
-                "torrent handle unavailable".to_string(),
-            ));
+        let handle = match resp {
+            AddTorrentResponse::Added(_, h) => h,
+            AddTorrentResponse::AlreadyManaged(_, h) => {
+                let only = std::collections::HashSet::from([file_idx]);
+                session
+                    .update_only_files(&h, &only)
+                    .await
+                    .map_err(|e| {
+                        RiffBoxError::Provider(format!("failed to select torrent file: {e}"))
+                    })?;
+                h
+            }
+            AddTorrentResponse::ListOnly(_) => {
+                return Err(RiffBoxError::Provider(
+                    "torrent handle unavailable".to_string(),
+                ));
+            }
         };
 
-        tokio::time::timeout(Duration::from_secs(60), handle.wait_until_completed())
+        tokio::time::timeout(Duration::from_secs(90), handle.wait_until_completed())
             .await
             .map_err(|_| RiffBoxError::Provider("torrent download timed out".to_string()))?
             .map_err(|e| RiffBoxError::Provider(format!("torrent download failed: {e}")))?;
 
-        let file_path = find_first_audio_file(&out_dir).ok_or_else(|| {
-            RiffBoxError::StreamNotFound("downloaded torrent audio file not found".to_string())
-        })?;
+        let file_path = find_audio_file_matching(&out_dir, &track.title)
+            .or_else(|| find_first_audio_file(&out_dir))
+            .ok_or_else(|| {
+                RiffBoxError::StreamNotFound("downloaded torrent audio file not found".to_string())
+            })?;
 
         if !is_valid_audio_file(&file_path) {
             return Err(RiffBoxError::Provider(

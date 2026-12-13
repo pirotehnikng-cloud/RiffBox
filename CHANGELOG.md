@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Telegram MTProto source
 
+## [0.11.5] - 2026-12-13
+
+### Fixed
+- Reuse the shared DHT-enabled `librqbit` session (`persistence: None`) and dynamically switch selected files via `session.update_only_files` on `AlreadyManaged`, keeping DHT peers warm and matching each track by filename inside the shared per-torrent folder
+- Increase torrent download wait timeout to 90s
+
 ## [0.11.4] - 2026-12-13
 
 ### Fixed
