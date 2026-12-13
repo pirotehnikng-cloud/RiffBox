@@ -864,6 +864,18 @@ fn find_first_audio_file(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_valid_audio_file(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read;
+    let mut head = [0u8; 4096];
+    match f.read(&mut head) {
+        Ok(n) if n > 0 => !head[..n].iter().all(|&b| b == 0),
+        _ => false,
+    }
+}
+
 #[async_trait]
 impl AudioProvider for TorrentProvider {
     fn name(&self) -> &'static str {
@@ -883,10 +895,29 @@ impl AudioProvider for TorrentProvider {
             return Ok(None);
         };
 
-        let session = get_session().await?;
         let base_dir = self.download_dir.clone().unwrap_or_else(torrent_root_dir);
         let out_dir = base_dir.join(format!("t_{:016x}_{file_idx}", fnv1a_64(source)));
         let _ = std::fs::create_dir_all(&out_dir);
+
+        // Return immediately if this exact track file was already downloaded earlier.
+        if let Some(cached_path) = find_first_audio_file(&out_dir) {
+            if is_valid_audio_file(&cached_path) {
+                let codec = codec_from_name(&cached_path.to_string_lossy());
+                return Ok(Some(AudioStream {
+                    provider: "librqbit".to_string(),
+                    uri: format!("file://{}", cached_path.display()),
+                    codec,
+                    bitrate_kbps: None,
+                }));
+            }
+        }
+
+        // Use an isolated session per track download so librqbit never returns AlreadyManaged
+        // with a previous track's output_folder or only_files selection.
+        let session = tokio::time::timeout(Duration::from_secs(15), Session::new(out_dir.clone()))
+            .await
+            .map_err(|_| RiffBoxError::Provider("librqbit init timed out".to_string()))?
+            .map_err(|e| RiffBoxError::Provider(format!("librqbit init failed: {e}")))?;
 
         let opts = AddTorrentOptions {
             overwrite: true,
@@ -928,16 +959,10 @@ impl AudioProvider for TorrentProvider {
             RiffBoxError::StreamNotFound("downloaded torrent audio file not found".to_string())
         })?;
 
-        if let Ok(mut f) = std::fs::File::open(&file_path) {
-            use std::io::Read;
-            let mut head = [0u8; 4096];
-            if let Ok(n) = f.read(&mut head) {
-                if n == 0 || head[..n].iter().all(|&b| b == 0) {
-                    return Err(RiffBoxError::Provider(
-                        "downloaded torrent file is empty/sparse".to_string(),
-                    ));
-                }
-            }
+        if !is_valid_audio_file(&file_path) {
+            return Err(RiffBoxError::Provider(
+                "downloaded torrent file is empty/sparse".to_string(),
+            ));
         }
 
         let codec = codec_from_name(&file_path.to_string_lossy());

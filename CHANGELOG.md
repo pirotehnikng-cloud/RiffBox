@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Telegram MTProto source
 
+## [0.11.3] - 2026-12-13
+
+### Fixed
+- Use an isolated `librqbit` session per track download and return cached tracks immediately, eliminating `AlreadyManaged` / `downloaded torrent audio file not found` errors when playing a second track from the same torrent
+
 ## [0.11.2] - 2026-12-13
 
 ### Fixed
