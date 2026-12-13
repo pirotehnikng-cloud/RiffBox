@@ -979,12 +979,9 @@ impl AudioProvider for TorrentProvider {
             AddTorrentResponse::Added(_, h) => h,
             AddTorrentResponse::AlreadyManaged(_, h) => {
                 let only = std::collections::HashSet::from([file_idx]);
-                session
-                    .update_only_files(&h, &only)
-                    .await
-                    .map_err(|e| {
-                        RiffBoxError::Provider(format!("failed to select torrent file: {e}"))
-                    })?;
+                session.update_only_files(&h, &only).await.map_err(|e| {
+                    RiffBoxError::Provider(format!("failed to select torrent file: {e}"))
+                })?;
                 h
             }
             AddTorrentResponse::ListOnly(_) => {
