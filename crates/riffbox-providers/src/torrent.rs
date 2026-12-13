@@ -926,9 +926,9 @@ impl AudioProvider for TorrentProvider {
             Duration::from_secs(15),
             Session::new_with_opts(out_dir.clone(), session_opts),
         )
-            .await
-            .map_err(|_| RiffBoxError::Provider("librqbit init timed out".to_string()))?
-            .map_err(|e| RiffBoxError::Provider(format!("librqbit init failed: {e}")))?;
+        .await
+        .map_err(|_| RiffBoxError::Provider("librqbit init timed out".to_string()))?
+        .map_err(|e| RiffBoxError::Provider(format!("librqbit init failed: {e}")))?;
 
         let opts = AddTorrentOptions {
             overwrite: true,
