@@ -747,6 +747,13 @@ impl RiffBoxApp {
             let Some(track) = self.playlist.get(idx).cloned() else {
                 continue;
             };
+            if track
+                .mbid
+                .as_deref()
+                .is_some_and(|m| m.starts_with("torrent:") || m.starts_with("radio:"))
+            {
+                continue;
+            }
 
             self.prefetching.insert(idx);
             let tx = self.tx.clone();
@@ -900,9 +907,6 @@ impl RiffBoxApp {
                             self.playlist = list;
                             self.selected = if count > 0 { Some(0) } else { None };
                             self.status_line = format!("{label} ({count} TRACKS, SAVED)");
-                            if count > 0 {
-                                self.schedule_prefetch(ctx, 0, 3);
-                            }
                         }
                         Err(err) => {
                             self.status_line = format!("ERROR: {err}");
@@ -1460,7 +1464,19 @@ async fn resolve_track_smart(
     track: &Track,
 ) -> Result<AudioStream, riffbox_core::RiffBoxError> {
     if let Some(mbid) = track.mbid.as_deref() {
-        if mbid.starts_with("audius:") && settings.enable_audius {
+        if mbid.starts_with("torrent:") && settings.enable_torrent {
+            let p = TorrentProvider::with_download_dir(Some(&settings.torrent_dir));
+            if let Some(s) = p.resolve_with_quality(track, settings.quality).await? {
+                return Ok(s);
+            }
+        } else if let Some(url) = mbid.strip_prefix("radio:") {
+            return Ok(AudioStream {
+                provider: "radio".to_string(),
+                uri: url.to_string(),
+                codec: Some("mp3".to_string()),
+                bitrate_kbps: None,
+            });
+        } else if mbid.starts_with("audius:") && settings.enable_audius {
             if let Ok(p) = AudiusProvider::new(proxy_opt) {
                 if let Some(s) = p.resolve_with_quality(track, settings.quality).await? {
                     return Ok(s);

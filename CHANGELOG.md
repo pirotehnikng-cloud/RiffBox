@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Telegram MTProto source
 
+## [0.11.2] - 2026-12-13
+
+### Fixed
+- Route `torrent:` and `radio:` tracks directly inside `resolve_track_smart` so they are never intercepted by other providers
+- Use `itorrents.org` `.torrent` cache + 30s add timeout / 60s download timeout in `TorrentProvider::resolve_with_quality`
+- Skip background `schedule_prefetch` for `torrent:` and `radio:` tracks to prevent `librqbit` `AlreadyManaged` collisions and bandwidth contention
+
 ## [0.11.1] - 2026-12-12
 
 ### Added

@@ -899,14 +899,19 @@ impl AudioProvider for TorrentProvider {
             let bytes = std::fs::read(source)
                 .map_err(|e| RiffBoxError::Provider(format!("failed to read .torrent: {e}")))?;
             AddTorrent::from_bytes(bytes)
+        } else if let Some(cached) = fetch_itorrents_cached(source).await {
+            AddTorrent::from_bytes(cached)
         } else {
             AddTorrent::from_url(source)
         };
 
-        let resp = session
-            .add_torrent(add, Some(opts))
-            .await
-            .map_err(|e| RiffBoxError::Provider(format!("torrent add failed: {e}")))?;
+        let resp = tokio::time::timeout(
+            Duration::from_secs(30),
+            session.add_torrent(add, Some(opts)),
+        )
+        .await
+        .map_err(|_| RiffBoxError::Provider("torrent add timed out (no peers/DHT)".to_string()))?
+        .map_err(|e| RiffBoxError::Provider(format!("torrent add failed: {e}")))?;
 
         let Some(handle) = resp.into_handle() else {
             return Err(RiffBoxError::Provider(
@@ -914,7 +919,7 @@ impl AudioProvider for TorrentProvider {
             ));
         };
 
-        tokio::time::timeout(Duration::from_secs(45), handle.wait_until_completed())
+        tokio::time::timeout(Duration::from_secs(60), handle.wait_until_completed())
             .await
             .map_err(|_| RiffBoxError::Provider("torrent download timed out".to_string()))?
             .map_err(|e| RiffBoxError::Provider(format!("torrent download failed: {e}")))?;
