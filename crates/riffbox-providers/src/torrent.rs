@@ -20,7 +20,7 @@ async fn get_session() -> Result<Arc<Session>, RiffBoxError> {
             let root = torrent_root_dir();
             let _ = std::fs::create_dir_all(&root);
             let opts = SessionOptions {
-                disable_dht_persistence: true,
+                persistence: None,
                 ..Default::default()
             };
             tokio::time::timeout(Duration::from_secs(10), Session::new_with_opts(root, opts))
@@ -919,7 +919,8 @@ impl AudioProvider for TorrentProvider {
         // Use an isolated session per track download so librqbit never returns AlreadyManaged
         // with a previous track's output_folder or only_files selection.
         let session_opts = SessionOptions {
-            disable_dht_persistence: true,
+            dht: None,
+            persistence: None,
             ..Default::default()
         };
         let session = tokio::time::timeout(
