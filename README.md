@@ -14,6 +14,12 @@
   <a href="https://github.com/pirotehnikng-cloud/RiffBox/actions/workflows/ci.yml">
     <img src="https://github.com/pirotehnikng-cloud/RiffBox/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
+  <a href="https://github.com/pirotehnikng-cloud/RiffBox/releases/latest">
+    <img src="https://img.shields.io/github/v/release/pirotehnikng-cloud/RiffBox?color=d95d24&label=Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/pirotehnikng-cloud/RiffBox/releases">
+    <img src="https://img.shields.io/github/downloads/pirotehnikng-cloud/RiffBox/total?color=00c882&label=Downloads" alt="Total Downloads" />
+  </a>
 </p>
 
 ---
