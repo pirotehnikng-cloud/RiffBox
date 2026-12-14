@@ -1,0 +1,29 @@
+name: Cleanup Old Releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_tag:
+        description: 'Release tag to keep'
+        required: true
+        default: 'v0.11.5'
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete all releases except keep_tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP_TAG: ${{ github.event.inputs.keep_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release list --repo "$REPO" --limit 100 --json tagName --jq '.[].tagName' | while read -r tag; do
+            if [ -n "$tag" ] && [ "$tag" != "$KEEP_TAG" ]; then
+              echo "Deleting release $tag..."
+              gh release delete "$tag" --repo "$REPO" --yes || true
+            fi
+          done
