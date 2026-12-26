@@ -39,9 +39,6 @@ jobs:
           - os: windows-latest
             artifact_name: riffbox-windows-x86_64-portable
             bin_name: riffbox.exe
-          - os: macos-latest
-            artifact_name: riffbox-macos-universal
-            bin_name: riffbox
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
