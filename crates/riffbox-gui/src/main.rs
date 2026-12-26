@@ -7,7 +7,7 @@ mod settings;
 #[cfg(windows)]
 mod taskbar;
 
-use audio_dsp::{compute_waveform_and_duration, id3v2_offset, EqSource, EqState, EQ_LABELS};
+use audio_dsp::{analyze_audio, id3v2_offset, EqSource, EqState, EQ_LABELS};
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Stroke, Vec2};
 use library::{export_m3u, import_m3u, FavoritesStore, HistoryStore};
 use reqwest::{Client, Proxy};
@@ -15,10 +15,11 @@ use riffbox_core::{
     AudioProvider, AudioStream, MetadataCatalog, ProviderChain, QualityPreset, Recommender, Track,
 };
 use riffbox_providers::{
-    download_ytdlp, fetch_lyrics, is_ytdlp_available, search_radio_stations, strip_lrc_timestamps,
-    ArchiveProvider, AudiusProvider, BandcampProvider, DeezerProvider, LastFmRecommender,
-    ListenBrainzRecommender, LocalLibraryProvider, MusicBrainzCatalog, PromoDjProvider,
-    TorrentProvider, TorznabItem, YtDlpProvider,
+    download_ytdlp, fetch_album_cover, fetch_lyrics, fetch_podcast_episodes, is_ytdlp_available,
+    parse_synced_lrc, search_radio_stations, strip_lrc_timestamps, ArchiveProvider, AudiusProvider,
+    BandcampProvider, DeezerProvider, LastFmRecommender, ListenBrainzRecommender,
+    LocalLibraryProvider, MusicBrainzCatalog, PromoDjProvider, SyncedLine, TorrentProvider,
+    TorznabItem, YtDlpProvider,
 };
 use rodio::{Decoder, OutputStream, Sink, Source};
 use settings::{clear_audio_cache, trim_audio_cache, AppSettings, TorrentLibrary};
@@ -110,11 +111,12 @@ impl AudioEngine {
                                     let wf_tx = ui_tx.clone();
                                     let wf_ctx = ctx.clone();
                                     std::thread::spawn(move || {
-                                        let (peaks, duration_secs) =
-                                            compute_waveform_and_duration(&bytes, 48);
-                                        let _ = wf_tx.send(AppEvent::WaveformReady {
-                                            peaks,
-                                            duration_secs,
+                                        let analysis = analyze_audio(&bytes, 48);
+                                        let _ = wf_tx.send(AppEvent::AudioAnalyzed {
+                                            peaks: analysis.peaks,
+                                            spectrum_slices: analysis.spectrum_slices,
+                                            rms_gain: analysis.rms_gain,
+                                            duration_secs: analysis.duration_secs,
                                         });
                                         wf_ctx.request_repaint();
                                     });
@@ -179,6 +181,10 @@ impl AudioEngine {
         self.eq.update(enabled, gains);
     }
 
+    fn set_output_scale(&self, scale: f32) {
+        self.eq.set_output_scale(scale);
+    }
+
     fn play(&self, bytes: Vec<u8>, ext: String, volume: f32) {
         self.is_empty.store(false, Ordering::Relaxed);
         let _ = self.tx.send(AudioCmd::Play(bytes, ext, volume));
@@ -224,10 +230,13 @@ enum AppEvent {
         query: String,
         results: Result<Vec<TorznabItem>, String>,
     },
-    WaveformReady {
+    AudioAnalyzed {
         peaks: Vec<f32>,
+        spectrum_slices: Vec<[f32; 16]>,
+        rms_gain: f32,
         duration_secs: Option<u32>,
     },
+    CoverLoaded(Option<Vec<u8>>),
     AudioReady {
         index: usize,
         track: Track,
@@ -238,7 +247,7 @@ enum AppEvent {
         result: Option<(AudioStream, Vec<u8>)>,
     },
     YtDlpInstalled(Result<String, String>),
-    LyricsLoaded(Result<String, String>),
+    LyricsLoaded(Result<(String, Vec<SyncedLine>), String>),
     UpdateChecked(Result<Option<String>, String>),
     AudioError(String),
 }
@@ -264,10 +273,13 @@ struct RiffBoxApp {
     show_eq: bool,
     show_lyrics: bool,
     lyrics_text: String,
+    synced_lyrics: Vec<SyncedLine>,
     eq_preset_name: String,
     update_status: String,
     current_audio_bytes: Option<(Vec<u8>, String)>,
     waveform: Vec<f32>,
+    spectrum_slices: Vec<[f32; 16]>,
+    cover_texture: Option<egui::TextureHandle>,
     torrent_results: Vec<TorznabItem>,
     playlist: Vec<Track>,
     selected: Option<usize>,
@@ -326,10 +338,13 @@ impl RiffBoxApp {
             show_eq: false,
             show_lyrics: false,
             lyrics_text: String::new(),
+            synced_lyrics: Vec::new(),
             eq_preset_name: String::new(),
             update_status: String::new(),
             current_audio_bytes: None,
             waveform: Vec::new(),
+            spectrum_slices: Vec::new(),
+            cover_texture: None,
             torrent_results: Vec::new(),
             playlist: Vec::new(),
             selected: None,
@@ -401,6 +416,11 @@ impl RiffBoxApp {
             } else if let Some(q) = query.strip_prefix("radio:") {
                 source = "RADIO BROWSER";
                 res = search_radio_stations(q.trim(), 20, proxy_opt)
+                    .await
+                    .map_err(|e| e.to_string());
+            } else if let Some(q) = query.strip_prefix("podcast:") {
+                source = "PODCAST";
+                res = fetch_podcast_episodes(q.trim(), proxy_opt)
                     .await
                     .map_err(|e| e.to_string());
             } else if let Some(q) = query.strip_prefix("audius:") {
@@ -747,11 +767,11 @@ impl RiffBoxApp {
             let Some(track) = self.playlist.get(idx).cloned() else {
                 continue;
             };
-            if track
-                .mbid
-                .as_deref()
-                .is_some_and(|m| m.starts_with("torrent:") || m.starts_with("radio:"))
-            {
+            if track.mbid.as_deref().is_some_and(|m| {
+                m.starts_with("torrent:")
+                    || m.starts_with("radio:")
+                    || m.starts_with("podcast:")
+            }) {
                 continue;
             }
 
@@ -932,11 +952,20 @@ impl RiffBoxApp {
                         }
                     }
                 }
-                AppEvent::WaveformReady {
+                AppEvent::AudioAnalyzed {
                     peaks,
+                    spectrum_slices,
+                    rms_gain,
                     duration_secs,
                 } => {
                     self.waveform = peaks;
+                    self.spectrum_slices = spectrum_slices;
+                    let scale = if self.settings.normalize_volume {
+                        rms_gain
+                    } else {
+                        1.0
+                    };
+                    self.audio.set_output_scale(scale);
                     if let (Some(idx), Some(secs)) = (self.current_index, duration_secs) {
                         if let Some(track) = self.playlist.get_mut(idx) {
                             if track.duration_secs.is_none() {
@@ -944,6 +973,18 @@ impl RiffBoxApp {
                             }
                         }
                     }
+                }
+                AppEvent::CoverLoaded(opt_bytes) => {
+                    self.cover_texture = opt_bytes.and_then(|bytes| {
+                        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                        let size = [img.width() as usize, img.height() as usize];
+                        let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                        Some(ctx.load_texture(
+                            "album_cover",
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        ))
+                    });
                 }
                 AppEvent::AudioReady {
                     index,
@@ -960,6 +1001,10 @@ impl RiffBoxApp {
                         Ok((stream, bytes)) => {
                             trim_audio_cache(25);
                             self.waveform.clear();
+                            self.spectrum_slices.clear();
+                            self.cover_texture = None;
+                            self.synced_lyrics.clear();
+                            self.audio.set_output_scale(1.0);
                             let vol = (self.settings.volume as f32 / 100.0).powi(2);
                             let ext = guess_ext(&stream);
                             self.history.record(&track);
@@ -977,6 +1022,28 @@ impl RiffBoxApp {
                             );
                             self.current_stream = Some(stream);
                             self.schedule_prefetch(ctx, index + 1, 3);
+
+                            // Fetch album cover (and lyrics if Lyrics panel is open)
+                            let cov_tx = self.tx.clone();
+                            let cov_ctx = ctx.clone();
+                            let cov_artist = track.artist.clone();
+                            let cov_title = track.title.clone();
+                            let proxy_url = self.settings.proxy_url.clone();
+                            let load_lyr = self.show_lyrics;
+                            self.rt.spawn(async move {
+                                let proxy_opt =
+                                    (!proxy_url.trim().is_empty()).then_some(proxy_url.as_str());
+                                let cover =
+                                    fetch_album_cover(&cov_artist, &cov_title, proxy_opt).await;
+                                let _ = cov_tx.send(AppEvent::CoverLoaded(cover));
+                                if load_lyr {
+                                    let res =
+                                        fetch_lyrics_payload(&cov_artist, &cov_title, proxy_opt)
+                                            .await;
+                                    let _ = cov_tx.send(AppEvent::LyricsLoaded(res));
+                                }
+                                cov_ctx.request_repaint();
+                            });
                         }
                         Err(err) => {
                             self.play_state = PlayState::Stopped;
@@ -1013,8 +1080,14 @@ impl RiffBoxApp {
                     }
                 }
                 AppEvent::LyricsLoaded(res) => match res {
-                    Ok(text) => self.lyrics_text = text,
-                    Err(err) => self.lyrics_text = format!("Текст не найден: {err}"),
+                    Ok((text, synced)) => {
+                        self.lyrics_text = text;
+                        self.synced_lyrics = synced;
+                    }
+                    Err(err) => {
+                        self.synced_lyrics.clear();
+                        self.lyrics_text = format!("Текст не найден: {err}");
+                    }
                 },
                 AppEvent::UpdateChecked(res) => match res {
                     Ok(Some(tag)) => {
@@ -1339,6 +1412,23 @@ impl RiffBoxApp {
                                     .color(Color32::from_gray(235)),
                             )
                             .changed();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "CROSSFADE {:.1}s",
+                                    self.settings.crossfade_secs
+                                ))
+                                .font(FontId::new(11.0, FontFamily::Monospace))
+                                .color(LCD_DIM),
+                            );
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut self.settings.crossfade_secs, 0.0..=5.0)
+                                        .show_value(false),
+                                )
+                                .on_hover_text("Плавное затухание и нарастание треков (секунды)")
+                                .changed();
+                        });
                         changed |= ui
                             .checkbox(
                                 &mut self.settings.clear_cache_on_exit,
@@ -1469,9 +1559,16 @@ async fn resolve_track_smart(
             if let Some(s) = p.resolve_with_quality(track, settings.quality).await? {
                 return Ok(s);
             }
-        } else if let Some(url) = mbid.strip_prefix("radio:") {
+        } else if let Some(url) = mbid
+            .strip_prefix("radio:")
+            .or_else(|| mbid.strip_prefix("podcast:"))
+        {
             return Ok(AudioStream {
-                provider: "radio".to_string(),
+                provider: if mbid.starts_with("podcast:") {
+                    "podcast".to_string()
+                } else {
+                    "radio".to_string()
+                },
                 uri: url.to_string(),
                 codec: Some("mp3".to_string()),
                 bitrate_kbps: None,
@@ -1623,6 +1720,50 @@ fn draw_seek_bar(ui: &mut egui::Ui, progress: f32, can_seek: bool) -> Option<f32
     None
 }
 
+fn draw_live_spectrum(
+    ui: &mut egui::Ui,
+    slices: &[[f32; 16]],
+    progress: f32,
+    playing: bool,
+) -> bool {
+    let desired = Vec2::new(164.0, 38.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, Rounding::same(2.0), LCD_BG);
+    painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, BORDER_DARK));
+
+    let slice = if playing && !slices.is_empty() {
+        let idx = ((progress.clamp(0.0, 0.999)) * slices.len() as f32) as usize;
+        slices.get(idx).copied().unwrap_or([0.08; 16])
+    } else {
+        [0.08; 16]
+    };
+
+    let bars = 16;
+    let bar_w = (rect.width() - 8.0) / bars as f32;
+    for (i, &level) in slice.iter().enumerate() {
+        let h = (rect.height() - 6.0) * level.clamp(0.06, 1.0);
+        let x0 = rect.left() + 4.0 + i as f32 * bar_w;
+        let x1 = (x0 + bar_w - 2.0).max(x0 + 1.0);
+        let y1 = rect.bottom() - 3.0;
+        let y0 = y1 - h;
+        let color = if level > 0.78 {
+            RUST_ACCENT
+        } else if level > 0.50 {
+            AMBER
+        } else {
+            LCD_GREEN
+        };
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)),
+            Rounding::ZERO,
+            color,
+        );
+    }
+    resp.on_hover_text("Живой 16-полосный спектр (клик: переключить на волну)")
+        .clicked()
+}
+
 fn draw_waveform(ui: &mut egui::Ui, peaks: &[f32], progress: f32, can_seek: bool) -> Option<f32> {
     let desired = Vec2::new(164.0, 38.0);
     let sense = if can_seek {
@@ -1756,14 +1897,6 @@ impl eframe::App for RiffBoxApp {
         let dt = now.duration_since(self.last_tick).as_secs_f32();
         self.last_tick = now;
 
-        if self.play_state == PlayState::Playing {
-            self.elapsed_secs += dt;
-            if self.elapsed_secs > 1.0 && !self.busy && self.audio.is_finished() {
-                self.advance_or_refresh_radio(ctx);
-            }
-            ctx.request_repaint_after(Duration::from_millis(80));
-        }
-
         let current_track = self
             .current_index
             .and_then(|i| self.playlist.get(i))
@@ -1772,6 +1905,40 @@ impl eframe::App for RiffBoxApp {
             .as_ref()
             .and_then(|t| t.duration_secs)
             .unwrap_or(0);
+
+        if self.play_state == PlayState::Playing {
+            self.elapsed_secs += dt;
+            if self.settings.crossfade_secs > 0.1 && total_secs > 4 {
+                let fade = self.settings.crossfade_secs;
+                let base_vol = (self.settings.volume as f32 / 100.0).powi(2);
+                let rem = (total_secs as f32 - self.elapsed_secs).max(0.0);
+                let env = if self.elapsed_secs < fade {
+                    (self.elapsed_secs / fade).clamp(0.05, 1.0)
+                } else if rem < fade {
+                    (rem / fade).clamp(0.05, 1.0)
+                } else {
+                    1.0
+                };
+                self.audio.set_volume(base_vol * env);
+            }
+            if self.elapsed_secs > 1.0 && !self.busy && self.audio.is_finished() {
+                self.advance_or_refresh_radio(ctx);
+            }
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+
+        if !self.show_settings {
+            if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
+                let (w, h) = (rect.width(), rect.height());
+                if (w - self.settings.window_width).abs() > 4.0
+                    || (h - self.settings.window_height).abs() > 4.0
+                {
+                    self.settings.window_width = w;
+                    self.settings.window_height = h;
+                    self.settings.save();
+                }
+            }
+        }
 
         let chassis_bg = apply_theme(ctx, &self.settings.theme);
         egui::CentralPanel::default()
@@ -1864,12 +2031,42 @@ impl eframe::App for RiffBoxApp {
                                         );
                                     });
                                 ui.add_space(4.0);
-                                if let Some(new_ratio) =
+                                if self.settings.spectrum_mode {
+                                    if draw_live_spectrum(
+                                        ui,
+                                        &self.spectrum_slices,
+                                        progress,
+                                        self.play_state == PlayState::Playing,
+                                    ) {
+                                        self.settings.spectrum_mode = false;
+                                        self.settings.save();
+                                    }
+                                } else if let Some(new_ratio) =
                                     draw_waveform(ui, &self.waveform, progress, can_seek)
                                 {
                                     let new_secs = new_ratio * total_secs as f32;
                                     self.elapsed_secs = new_secs;
                                     self.audio.seek(new_secs);
+                                }
+                                let mode_lbl = if self.settings.spectrum_mode {
+                                    "MODE: SPEC ⇄"
+                                } else {
+                                    "MODE: WAVE ⇄"
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(mode_lbl)
+                                                .font(FontId::new(9.5, FontFamily::Monospace))
+                                                .color(LCD_DIM),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("Переключить: реальная волна / 16-полосный спектр")
+                                    .clicked()
+                                {
+                                    self.settings.spectrum_mode = !self.settings.spectrum_mode;
+                                    self.settings.save();
                                 }
                             });
 
@@ -1882,21 +2079,28 @@ impl eframe::App for RiffBoxApp {
                                     .inner_margin(egui::Margin::same(6.0))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
-                                        let headline = match &current_track {
-                                            Some(t) => format!("{} — {}", t.artist, t.title),
-                                            None => "RIFFBOX AUDIO DECK".to_string(),
-                                        };
-                                        ui.label(
-                                            RichText::new(headline)
-                                                .font(FontId::new(13.0, FontFamily::Monospace))
-                                                .strong()
-                                                .color(LCD_GREEN),
-                                        );
-                                        ui.label(
-                                            RichText::new(&self.status_line)
-                                                .font(FontId::new(10.5, FontFamily::Monospace))
-                                                .color(LCD_DIM),
-                                        );
+                                        ui.horizontal(|ui| {
+                                            if let Some(tex) = &self.cover_texture {
+                                                ui.image((tex.id(), Vec2::new(44.0, 44.0)));
+                                            }
+                                            ui.vertical(|ui| {
+                                                let headline = match &current_track {
+                                                    Some(t) => format!("{} — {}", t.artist, t.title),
+                                                    None => "RIFFBOX AUDIO DECK".to_string(),
+                                                };
+                                                ui.label(
+                                                    RichText::new(headline)
+                                                        .font(FontId::new(13.0, FontFamily::Monospace))
+                                                        .strong()
+                                                        .color(LCD_GREEN),
+                                                );
+                                                ui.label(
+                                                    RichText::new(&self.status_line)
+                                                        .font(FontId::new(10.5, FontFamily::Monospace))
+                                                        .color(LCD_DIM),
+                                                );
+                                            });
+                                        });
                                     });
 
                                 ui.add_space(6.0);
@@ -2087,18 +2291,12 @@ impl eframe::App for RiffBoxApp {
                                         self.rt.spawn(async move {
                                             let proxy_opt = (!proxy_url.trim().is_empty())
                                                 .then_some(proxy_url.as_str());
-                                            let res = fetch_lyrics(&t.artist, &t.title, proxy_opt)
-                                                .await
-                                                .map(|lr| {
-                                                    if let Some(p) = lr.plain {
-                                                        p
-                                                    } else if let Some(s) = lr.synced {
-                                                        strip_lrc_timestamps(&s)
-                                                    } else {
-                                                        "Текст не найден.".to_string()
-                                                    }
-                                                })
-                                                .map_err(|e| e.to_string());
+                                            let res = fetch_lyrics_payload(
+                                                &t.artist,
+                                                &t.title,
+                                                proxy_opt,
+                                            )
+                                            .await;
                                             let _ = tx.send(AppEvent::LyricsLoaded(res));
                                             ctx_c.request_repaint();
                                         });
@@ -2364,11 +2562,33 @@ impl eframe::App for RiffBoxApp {
                                 .id_salt("lyrics_scroll")
                                 .max_height(140.0)
                                 .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(&self.lyrics_text)
-                                            .font(FontId::new(11.5, FontFamily::Monospace))
-                                            .color(LCD_GREEN),
-                                    );
+                                    if !self.synced_lyrics.is_empty() {
+                                        let active_idx = self
+                                            .synced_lyrics
+                                            .iter()
+                                            .rposition(|l| l.time_secs <= self.elapsed_secs);
+                                        for (i, line) in self.synced_lyrics.iter().enumerate() {
+                                            let is_active = active_idx == Some(i);
+                                            let color = if is_active { AMBER } else { LCD_DIM };
+                                            let rt = RichText::new(&line.text)
+                                                .font(FontId::new(11.5, FontFamily::Monospace))
+                                                .color(color);
+                                            let resp = ui.label(if is_active {
+                                                rt.strong()
+                                            } else {
+                                                rt
+                                            });
+                                            if is_active && self.play_state == PlayState::Playing {
+                                                resp.scroll_to_me(Some(egui::Align::Center));
+                                            }
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new(&self.lyrics_text)
+                                                .font(FontId::new(11.5, FontFamily::Monospace))
+                                                .color(LCD_GREEN),
+                                        );
+                                    }
                                 });
                         });
                 }
@@ -2709,6 +2929,26 @@ fn apply_theme(ctx: &egui::Context, theme_id: &str) -> Color32 {
     visuals.selection.stroke = Stroke::new(1.0_f32, accent);
     ctx.set_visuals(visuals);
     chassis
+}
+
+async fn fetch_lyrics_payload(
+    artist: &str,
+    title: &str,
+    proxy_opt: Option<&str>,
+) -> Result<(String, Vec<SyncedLine>), String> {
+    let lr = fetch_lyrics(artist, title, proxy_opt)
+        .await
+        .map_err(|e| e.to_string())?;
+    let synced = lr
+        .synced
+        .as_deref()
+        .map(parse_synced_lrc)
+        .unwrap_or_default();
+    let plain = lr
+        .plain
+        .or_else(|| lr.synced.as_deref().map(strip_lrc_timestamps))
+        .unwrap_or_else(|| "Текст не найден.".to_string());
+    Ok((plain, synced))
 }
 
 async fn check_github_update(proxy_opt: Option<&str>) -> Result<Option<String>, String> {

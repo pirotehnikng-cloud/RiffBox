@@ -17,6 +17,8 @@ pub struct EqState {
     pub enabled: AtomicBool,
     /// Gains stored in tenths of dB (e.g. -120..=+120 for -12.0..=+12.0 dB).
     pub gains_tenth_db: [AtomicI32; EQ_BANDS],
+    /// Linear output scale in thousandths (1000 = 1.0x) for ReplayGain & fades.
+    pub output_scale_milli: AtomicI32,
 }
 
 impl EqState {
@@ -26,7 +28,13 @@ impl EqState {
             gains_tenth_db: std::array::from_fn(|i| {
                 AtomicI32::new((gains_db[i] * 10.0).round() as i32)
             }),
+            output_scale_milli: AtomicI32::new(1000),
         })
+    }
+
+    pub fn set_output_scale(&self, scale: f32) {
+        self.output_scale_milli
+            .store((scale.clamp(0.1, 2.0) * 1000.0).round() as i32, Ordering::Relaxed);
     }
 
     pub fn update(&self, enabled: bool, gains_db: [f32; EQ_BANDS]) {
@@ -165,9 +173,9 @@ impl<S: Source<Item = f32>> Iterator for EqSource<S> {
             for f in &mut self.filters {
                 sample = f.process(ch, sample);
             }
-            sample = sample.clamp(-1.0, 1.0);
         }
-        Some(sample)
+        let scale = self.eq.output_scale_milli.load(Ordering::Relaxed) as f32 / 1000.0;
+        Some((sample * scale).clamp(-1.0, 1.0))
     }
 }
 
@@ -207,30 +215,58 @@ pub fn id3v2_offset(bytes: &[u8]) -> usize {
     0
 }
 
-/// Decodes audio bytes in a background pass to extract normalized waveform peaks and duration.
-pub fn compute_waveform_and_duration(bytes: &[u8], bins: usize) -> (Vec<f32>, Option<u32>) {
+pub struct AudioAnalysis {
+    pub peaks: Vec<f32>,
+    pub spectrum_slices: Vec<[f32; 16]>,
+    pub rms_gain: f32,
+    pub duration_secs: Option<u32>,
+}
+
+/// Decodes audio bytes in a background pass to extract waveform peaks, time-indexed
+/// 16-band energy slices, RMS ReplayGain multiplier, and track duration.
+pub fn analyze_audio(bytes: &[u8], bins: usize) -> AudioAnalysis {
     let offset = id3v2_offset(bytes);
     let trimmed = bytes[offset..].to_vec();
     let decoded = Decoder::new(Cursor::new(trimmed.clone()))
         .or_else(|_| Decoder::new_mp3(Cursor::new(trimmed)));
     let Ok(decoder) = decoded else {
-        return (Vec::new(), None);
+        return AudioAnalysis {
+            peaks: Vec::new(),
+            spectrum_slices: Vec::new(),
+            rms_gain: 1.0,
+            duration_secs: None,
+        };
     };
 
-    let sample_rate = decoder.sample_rate().max(1) as u64;
-    let channels = decoder.channels().max(1) as u64;
+    let sample_rate = decoder.sample_rate().max(1) as f32;
+    let channels = decoder.channels().max(1) as usize;
     let known_dur = decoder.total_duration().map(|d| d.as_secs() as u32);
 
-    // Collect downsampled frame peaks (take 1 sample per 64 frames to keep memory/CPU tiny).
     let mut raw_peaks = Vec::with_capacity(4096);
+    let mut mono_window = Vec::with_capacity(512);
+    let mut spectrum_slices = Vec::with_capacity(512);
     let mut total_samples: u64 = 0;
     let mut block_max: f32 = 0.0;
-    let stride = 64 * channels as usize;
+    let mut sum_sq: f64 = 0.0;
+    let stride = 64 * channels;
+    let spec_stride = (sample_rate as usize / 10).max(1024);
 
     for sample in decoder {
-        let amp = (sample as f32 / i16::MAX as f32).abs();
+        let f = sample as f32 / i16::MAX as f32;
+        let amp = f.abs();
         if amp > block_max {
             block_max = amp;
+        }
+        sum_sq += (f as f64) * (f as f64);
+        if (total_samples as usize).is_multiple_of(channels) {
+            mono_window.push(f);
+            if mono_window.len() >= 256 && spectrum_slices.len() < 4000 {
+                // Only compute a compact Goertzel spectrum slice at ~10 Hz intervals.
+                if (total_samples as usize / channels) % (spec_stride / 10).max(256) < 256 {
+                    spectrum_slices.push(compute_16_bands(&mono_window, sample_rate));
+                }
+                mono_window.clear();
+            }
         }
         total_samples += 1;
         if (total_samples as usize).is_multiple_of(stride) {
@@ -243,12 +279,28 @@ pub fn compute_waveform_and_duration(bytes: &[u8], bins: usize) -> (Vec<f32>, Op
     }
 
     let computed_dur = known_dur.or_else(|| {
-        let secs = total_samples / (sample_rate * channels);
+        let secs = total_samples / (sample_rate as u64 * channels as u64);
         (secs > 0).then_some(secs as u32)
     });
 
+    let rms = if total_samples > 0 {
+        (sum_sq / total_samples as f64).sqrt() as f32
+    } else {
+        0.18
+    };
+    let rms_gain = if rms > 0.01 {
+        (0.18 / rms).clamp(0.45, 1.55)
+    } else {
+        1.0
+    };
+
     if raw_peaks.is_empty() || bins == 0 {
-        return (vec![0.08; bins], computed_dur);
+        return AudioAnalysis {
+            peaks: vec![0.08; bins],
+            spectrum_slices,
+            rms_gain,
+            duration_secs: computed_dur,
+        };
     }
 
     let mut out = Vec::with_capacity(bins);
@@ -269,7 +321,36 @@ pub fn compute_waveform_and_duration(bytes: &[u8], bins: usize) -> (Vec<f32>, Op
         }
     }
 
-    (out, computed_dur)
+    AudioAnalysis {
+        peaks: out,
+        spectrum_slices,
+        rms_gain,
+        duration_secs: computed_dur,
+    }
+}
+
+fn compute_16_bands(samples: &[f32], sample_rate: f32) -> [f32; 16] {
+    const FREQS: [f32; 16] = [
+        45.0, 75.0, 115.0, 175.0, 260.0, 390.0, 580.0, 860.0, 1250.0, 1850.0, 2700.0, 4000.0,
+        5900.0, 8500.0, 11500.0, 15000.0,
+    ];
+    let n = samples.len().max(1) as f32;
+    let mut bands = [0.08_f32; 16];
+    for (idx, &freq) in FREQS.iter().enumerate() {
+        if freq >= sample_rate * 0.48 {
+            continue;
+        }
+        let coeff = 2.0 * (2.0 * std::f32::consts::PI * freq / sample_rate).cos();
+        let (mut q1, mut q2) = (0.0_f32, 0.0_f32);
+        for &s in samples {
+            let q0 = coeff * q1 - q2 + s;
+            q2 = q1;
+            q1 = q0;
+        }
+        let mag = (q1 * q1 + q2 * q2 - q1 * q2 * coeff).max(0.0).sqrt() / n;
+        bands[idx] = (mag * 3.8).clamp(0.06, 1.0);
+    }
+    bands
 }
 
 #[cfg(test)]

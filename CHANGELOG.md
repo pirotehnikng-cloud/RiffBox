@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - Telegram MTProto source
 
+## [0.12.0] - 2026-12-27
+
+### Added
+- Album cover art fetching (Deezer) rendered in the LCD deck
+- Karaoke synchronized LRC lyrics highlighting & auto-scroll (`lrclib.net`)
+- Real-time 16-band Goertzel audio spectrum visualizer with `MODE: WAVE ⇄` / `SPEC ⇄` switcher
+- RMS ReplayGain loudness normalization (`normalize_volume`) and smooth Crossfade (`0–5s`)
+- Windows global hardware media keys (`Play/Pause`, `Next`, `Prev`) via `RegisterHotKey`
+- Podcast RSS feed playback (`podcast:<rss_url>`)
+
+### Fixed
+- Encode RuTracker login & search queries in `Windows-1251`
+- Do not fail public torrent search with `Nyaa` network errors when other indexers succeeded with empty results
+
 ## [0.11.5] - 2026-12-13
 
 ### Fixed

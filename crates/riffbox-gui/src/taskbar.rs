@@ -6,13 +6,14 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, HOT_KEY_MODIFIERS};
 use windows::Win32::UI::Shell::{
     ITaskbarList3, TaskbarList, THBF_ENABLED, THBN_CLICKED, THB_FLAGS, THB_ICON, THB_TOOLTIP,
     THUMBBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateIcon, DestroyIcon, FindWindowW, SetWindowLongPtrW, GWLP_WNDPROC, HICON,
-    WM_COMMAND, WNDPROC,
+    WM_COMMAND, WM_HOTKEY, WNDPROC,
 };
 
 pub const BTN_PREV: u32 = 1001;
@@ -57,6 +58,23 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_HOTKEY {
+        let id = wparam.0 as u32;
+        if let Some((tx, ctx)) = ACTION_TX.get() {
+            let action = match id {
+                BTN_PREV => Some(TaskbarAction::Prev),
+                BTN_PLAY_PAUSE => Some(TaskbarAction::PlayPause),
+                BTN_NEXT => Some(TaskbarAction::Next),
+                _ => None,
+            };
+            if let Some(act) = action {
+                let _ = tx.send(act);
+                ctx.request_repaint();
+                return LRESULT(0);
+            }
+        }
+    }
+
     if msg == WM_COMMAND {
         let hi = ((wparam.0 >> 16) & 0xFFFF) as u32;
         let lo = (wparam.0 & 0xFFFF) as u32;
@@ -160,6 +178,11 @@ pub fn init_once(tx: Sender<TaskbarAction>, ctx: egui::Context) {
         copy_tooltip(&mut buttons[2].szTip, "Next Track");
 
         let _ = taskbar.ThumbBarAddButtons(hwnd, &buttons);
+
+        // Register global multimedia hardware keys (Prev / Play-Pause / Next)
+        let _ = RegisterHotKey(hwnd, BTN_PREV as i32, HOT_KEY_MODIFIERS(0), 0xB1);
+        let _ = RegisterHotKey(hwnd, BTN_PLAY_PAUSE as i32, HOT_KEY_MODIFIERS(0), 0xB3);
+        let _ = RegisterHotKey(hwnd, BTN_NEXT as i32, HOT_KEY_MODIFIERS(0), 0xB0);
 
         let _ = DestroyIcon(prev_icon);
         let _ = DestroyIcon(play_icon);

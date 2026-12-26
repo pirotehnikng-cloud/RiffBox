@@ -13,6 +13,7 @@ embed-ytdlp = ["riffbox-providers/embed-ytdlp"]
 
 [dependencies]
 eframe.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 reqwest.workspace = true
 rfd = "0.15"
 riffbox-core = { path = "../riffbox-core" }
@@ -27,6 +28,7 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

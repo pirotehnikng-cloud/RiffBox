@@ -193,13 +193,18 @@ impl TorrentProvider {
             .build()
             .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
 
+        let login_body = format!(
+            "login_username={}&login_password={}&login=%C2%F5%EE%E4",
+            win1251_encode(user),
+            win1251_encode(pass)
+        );
         let login_resp = client
             .post("https://rutracker.org/forum/login.php")
-            .form(&[
-                ("login_username", user),
-                ("login_password", pass),
-                ("login", "Вход"),
-            ])
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(login_body)
             .send()
             .await
             .map_err(|e| RiffBoxError::Metadata(format!("RuTracker login failed: {e}")))?;
@@ -219,10 +224,13 @@ impl TorrentProvider {
             ));
         }
 
+        let search_url = format!(
+            "https://rutracker.org/forum/tracker.php?nm={}&o=10&s=2",
+            win1251_encode(trimmed)
+        );
         let search_resp = client
-            .get("https://rutracker.org/forum/tracker.php")
+            .get(&search_url)
             .header(reqwest::header::COOKIE, &cookie_header)
-            .query(&[("nm", trimmed), ("o", "10"), ("s", "2")])
             .send()
             .await
             .map_err(|e| RiffBoxError::Metadata(format!("RuTracker search failed: {e}")))?;
@@ -289,6 +297,7 @@ impl TorrentProvider {
 
         let mut merged = Vec::new();
         let mut errors = Vec::new();
+        let mut any_ok = false;
         for (name, res) in [
             ("Knaben", knaben_res),
             ("Bitsearch", bitsearch_res),
@@ -296,12 +305,15 @@ impl TorrentProvider {
             ("Nyaa", nyaa_res),
         ] {
             match res {
-                Ok(items) => merged.extend(items),
+                Ok(items) => {
+                    any_ok = true;
+                    merged.extend(items);
+                }
                 Err(e) => errors.push(format!("{name}: {e}")),
             }
         }
 
-        if merged.is_empty() && !errors.is_empty() {
+        if !any_ok && merged.is_empty() && !errors.is_empty() {
             return Err(RiffBoxError::Metadata(format!(
                 "Public torrent search failed ({})",
                 errors.join("; ")
@@ -549,6 +561,21 @@ fn extract_magnet_from_html(html: &str) -> Option<String> {
         .unwrap_or(rest.len());
     let raw = &rest[..end];
     Some(raw.replace("&amp;", "&"))
+}
+
+fn win1251_encode(input: &str) -> String {
+    let (bytes, _, _) = encoding_rs::WINDOWS_1251.encode(input);
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for &b in bytes.as_ref() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn parse_knaben_json(json: &str) -> Result<Vec<TorznabItem>, RiffBoxError> {

@@ -97,6 +97,36 @@ pub async fn fetch_lyrics(
         .ok_or_else(|| RiffBoxError::Metadata("Lyrics not found".to_string()))
 }
 
+#[derive(Debug, Clone)]
+pub struct SyncedLine {
+    pub time_secs: f32,
+    pub text: String,
+}
+
+/// Parses `[mm:ss.xx]` LRC timestamps into sorted `(time_secs, text)` entries.
+pub fn parse_synced_lrc(synced: &str) -> Vec<SyncedLine> {
+    let mut out = Vec::new();
+    for line in synced.lines() {
+        let trimmed = line.trim();
+        if let Some(after_open) = trimmed.strip_prefix('[') {
+            if let Some((tag, text)) = after_open.split_once(']') {
+                if let Some((min_s, sec_s)) = tag.split_once(':') {
+                    if let (Ok(m), Ok(s)) = (min_s.parse::<f32>(), sec_s.parse::<f32>()) {
+                        let clean = text.trim();
+                        if !clean.is_empty() {
+                            out.push(SyncedLine {
+                                time_secs: m * 60.0 + s,
+                                text: clean.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Strips `[mm:ss.xx]` LRC timestamps so synced lyrics can be displayed cleanly as plain text.
 pub fn strip_lrc_timestamps(synced: &str) -> String {
     synced
@@ -123,5 +153,9 @@ mod tests {
     fn strips_lrc_timestamps_cleanly() {
         let raw = "[00:12.34] First line\n[00:15.00] Second line\n";
         assert_eq!(strip_lrc_timestamps(raw), "First line\nSecond line");
+        let parsed = parse_synced_lrc(raw);
+        assert_eq!(parsed.len(), 2);
+        assert!((parsed[0].time_secs - 12.34).abs() < 0.01);
+        assert_eq!(parsed[1].text, "Second line");
     }
 }
