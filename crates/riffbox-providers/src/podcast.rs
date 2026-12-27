@@ -18,25 +18,16 @@ pub async fn fetch_podcast_episodes(
         let proxy = Proxy::all(p).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
         builder = builder.proxy(proxy);
     }
-    let client = builder
-        .build()
-        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    let client = builder.build().map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
 
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    let resp = client.get(url).send().await.map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
     if !resp.status().is_success() {
         return Err(RiffBoxError::Metadata(format!(
             "Podcast feed returned HTTP {}",
             resp.status()
         )));
     }
-    let xml = resp
-        .text()
-        .await
-        .map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
+    let xml = resp.text().await.map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
     Ok(parse_podcast_rss(&xml))
 }
 

@@ -1034,13 +1034,12 @@ impl RiffBoxApp {
                             self.rt.spawn(async move {
                                 let proxy_opt =
                                     (!proxy_url.trim().is_empty()).then_some(proxy_url.as_str());
-                                let cover =
-                                    fetch_album_cover(&cov_artist, &cov_title, proxy_opt).await;
+                                let cover = fetch_album_cover(&cov_artist, &cov_title, proxy_opt)
+                                    .await;
                                 let _ = cov_tx.send(AppEvent::CoverLoaded(cover));
                                 if load_lyr {
-                                    let res =
-                                        fetch_lyrics_payload(&cov_artist, &cov_title, proxy_opt)
-                                            .await;
+                                    let res = fetch_lyrics_payload(&cov_artist, &cov_title, proxy_opt)
+                                        .await;
                                     let _ = cov_tx.send(AppEvent::LyricsLoaded(res));
                                 }
                                 cov_ctx.request_repaint();
@@ -1975,7 +1974,11 @@ impl eframe::App for RiffBoxApp {
                                         .clicked()
                                     {
                                         self.show_settings = !self.show_settings;
-                                        let target_w = if self.show_settings { 1050.0 } else { 680.0 };
+                                        let target_w = if self.show_settings {
+                                            1050.0
+                                        } else {
+                                            680.0
+                                        };
                                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
                                             Vec2::new(target_w, 740.0),
                                         ));
@@ -2084,22 +2087,26 @@ impl eframe::App for RiffBoxApp {
                                             if let Some(tex) = &self.cover_texture {
                                                 ui.image((tex.id(), Vec2::new(44.0, 44.0)));
                                             }
+                                            let headline = match &current_track {
+                                                Some(t) => format!("{} — {}", t.artist, t.title),
+                                                None => "RIFFBOX AUDIO DECK".to_string(),
+                                            };
                                             ui.vertical(|ui| {
-                                                let headline = match &current_track {
-                                                    Some(t) => {
-                                                        format!("{} — {}", t.artist, t.title)
-                                                    }
-                                                    None => "RIFFBOX AUDIO DECK".to_string(),
-                                                };
                                                 ui.label(
                                                     RichText::new(headline)
-                                                        .font(FontId::new(13.0, FontFamily::Monospace))
+                                                        .font(FontId::new(
+                                                            13.0,
+                                                            FontFamily::Monospace,
+                                                        ))
                                                         .strong()
                                                         .color(LCD_GREEN),
                                                 );
                                                 ui.label(
                                                     RichText::new(&self.status_line)
-                                                        .font(FontId::new(10.5, FontFamily::Monospace))
+                                                        .font(FontId::new(
+                                                            10.5,
+                                                            FontFamily::Monospace,
+                                                        ))
                                                         .color(LCD_DIM),
                                                 );
                                             });
@@ -2294,12 +2301,8 @@ impl eframe::App for RiffBoxApp {
                                         self.rt.spawn(async move {
                                             let proxy_opt = (!proxy_url.trim().is_empty())
                                                 .then_some(proxy_url.as_str());
-                                            let res = fetch_lyrics_payload(
-                                                &t.artist,
-                                                &t.title,
-                                                proxy_opt,
-                                            )
-                                            .await;
+                                            let res = fetch_lyrics_payload(&t.artist, &t.title, proxy_opt)
+                                                .await;
                                             let _ = tx.send(AppEvent::LyricsLoaded(res));
                                             ctx_c.request_repaint();
                                         });
