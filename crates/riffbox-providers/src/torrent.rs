@@ -200,10 +200,7 @@ impl TorrentProvider {
         );
         let login_resp = client
             .post("https://rutracker.org/forum/login.php")
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                "application/x-www-form-urlencoded",
-            )
+            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(login_body)
             .send()
             .await

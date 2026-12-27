@@ -978,7 +978,8 @@ impl RiffBoxApp {
                     self.cover_texture = opt_bytes.and_then(|bytes| {
                         let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
                         let size = [img.width() as usize, img.height() as usize];
-                        let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                        let color_img =
+                            egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
                         Some(ctx.load_texture(
                             "album_cover",
                             color_img,
@@ -2085,7 +2086,9 @@ impl eframe::App for RiffBoxApp {
                                             }
                                             ui.vertical(|ui| {
                                                 let headline = match &current_track {
-                                                    Some(t) => format!("{} — {}", t.artist, t.title),
+                                                    Some(t) => {
+                                                        format!("{} — {}", t.artist, t.title)
+                                                    }
                                                     None => "RIFFBOX AUDIO DECK".to_string(),
                                                 };
                                                 ui.label(
@@ -2939,11 +2942,7 @@ async fn fetch_lyrics_payload(
     let lr = fetch_lyrics(artist, title, proxy_opt)
         .await
         .map_err(|e| e.to_string())?;
-    let synced = lr
-        .synced
-        .as_deref()
-        .map(parse_synced_lrc)
-        .unwrap_or_default();
+    let synced = lr.synced.as_deref().map(parse_synced_lrc).unwrap_or_default();
     let plain = lr
         .plain
         .or_else(|| lr.synced.as_deref().map(strip_lrc_timestamps))

@@ -137,9 +137,6 @@ mod tests {
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].artist, "Tech Talk");
         assert_eq!(tracks[0].duration_secs, Some(750));
-        assert_eq!(
-            tracks[0].mbid.as_deref(),
-            Some("podcast:https://cdn.example.com/ep1.mp3")
-        );
+        assert_eq!(tracks[0].mbid.as_deref(), Some("podcast:https://cdn.example.com/ep1.mp3"));
     }
 }

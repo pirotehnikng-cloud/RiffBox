@@ -33,8 +33,10 @@ impl EqState {
     }
 
     pub fn set_output_scale(&self, scale: f32) {
-        self.output_scale_milli
-            .store((scale.clamp(0.1, 2.0) * 1000.0).round() as i32, Ordering::Relaxed);
+        self.output_scale_milli.store(
+            (scale.clamp(0.1, 2.0) * 1000.0).round() as i32,
+            Ordering::Relaxed,
+        );
     }
 
     pub fn update(&self, enabled: bool, gains_db: [f32; EQ_BANDS]) {
