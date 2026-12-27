@@ -11,9 +11,7 @@ pub async fn fetch_podcast_episodes(
     if url.is_empty() {
         return Err(RiffBoxError::Metadata("Empty podcast feed URL".to_string()));
     }
-    let mut builder = Client::builder()
-        .timeout(Duration::from_secs(12))
-        .user_agent("RiffBox/0.12");
+    let mut builder = Client::builder().timeout(Duration::from_secs(12)).user_agent("RiffBox/0.12");
     if let Some(p) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let proxy = Proxy::all(p).map_err(|e| RiffBoxError::Metadata(e.to_string()))?;
         builder = builder.proxy(proxy);

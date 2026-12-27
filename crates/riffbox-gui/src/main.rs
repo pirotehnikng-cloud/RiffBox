@@ -980,11 +980,7 @@ impl RiffBoxApp {
                         let size = [img.width() as usize, img.height() as usize];
                         let color_img =
                             egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-                        Some(ctx.load_texture(
-                            "album_cover",
-                            color_img,
-                            egui::TextureOptions::LINEAR,
-                        ))
+                        Some(ctx.load_texture("album_cover", color_img, egui::TextureOptions::LINEAR))
                     });
                 }
                 AppEvent::AudioReady {
@@ -1413,13 +1409,11 @@ impl RiffBoxApp {
                             )
                             .changed();
                         ui.horizontal(|ui| {
+                            let cf_label = format!("CROSSFADE {:.1}s", self.settings.crossfade_secs);
                             ui.label(
-                                RichText::new(format!(
-                                    "CROSSFADE {:.1}s",
-                                    self.settings.crossfade_secs
-                                ))
-                                .font(FontId::new(11.0, FontFamily::Monospace))
-                                .color(LCD_DIM),
+                                RichText::new(cf_label)
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(LCD_DIM),
                             );
                             changed |= ui
                                 .add(
@@ -2094,19 +2088,13 @@ impl eframe::App for RiffBoxApp {
                                             ui.vertical(|ui| {
                                                 ui.label(
                                                     RichText::new(headline)
-                                                        .font(FontId::new(
-                                                            13.0,
-                                                            FontFamily::Monospace,
-                                                        ))
+                                                        .font(FontId::new(13.0, FontFamily::Monospace))
                                                         .strong()
                                                         .color(LCD_GREEN),
                                                 );
                                                 ui.label(
                                                     RichText::new(&self.status_line)
-                                                        .font(FontId::new(
-                                                            10.5,
-                                                            FontFamily::Monospace,
-                                                        ))
+                                                        .font(FontId::new(10.5, FontFamily::Monospace))
                                                         .color(LCD_DIM),
                                                 );
                                             });
