@@ -1027,8 +1027,8 @@ impl RiffBoxApp {
                             self.rt.spawn(async move {
                                 let proxy_opt =
                                     (!proxy_url.trim().is_empty()).then_some(proxy_url.as_str());
-                                let cover = fetch_album_cover(&cov_artist, &cov_title, proxy_opt)
-                                    .await;
+                                let (ca, ct) = (&cov_artist, &cov_title);
+                                let cover = fetch_album_cover(ca, ct, proxy_opt).await;
                                 let _ = cov_tx.send(AppEvent::CoverLoaded(cover));
                                 if load_lyr {
                                     let (a, t) = (&cov_artist, &cov_title);
@@ -2289,9 +2289,8 @@ impl eframe::App for RiffBoxApp {
                                         self.rt.spawn(async move {
                                             let proxy_opt = (!proxy_url.trim().is_empty())
                                                 .then_some(proxy_url.as_str());
-                                            let (a, title) = (&t.artist, &t.title);
-                                            let res = fetch_lyrics_payload(a, title, proxy_opt)
-                                                .await;
+                                            let (a, title, px) = (&t.artist, &t.title, proxy_opt);
+                                            let res = fetch_lyrics_payload(a, title, px).await;
                                             let _ = tx.send(AppEvent::LyricsLoaded(res));
                                             ctx_c.request_repaint();
                                         });
