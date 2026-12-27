@@ -768,9 +768,7 @@ impl RiffBoxApp {
                 continue;
             };
             if track.mbid.as_deref().is_some_and(|m| {
-                m.starts_with("torrent:")
-                    || m.starts_with("radio:")
-                    || m.starts_with("podcast:")
+                m.starts_with("torrent:") || m.starts_with("radio:") || m.starts_with("podcast:")
             }) {
                 continue;
             }
@@ -960,7 +958,11 @@ impl RiffBoxApp {
                 } => {
                     self.waveform = peaks;
                     self.spectrum_slices = spectrum_slices;
-                    let scale = if self.settings.normalize_volume { rms_gain } else { 1.0 };
+                    let scale = if self.settings.normalize_volume {
+                        rms_gain
+                    } else {
+                        1.0
+                    };
                     self.audio.set_output_scale(scale);
                     if let (Some(idx), Some(secs)) = (self.current_index, duration_secs) {
                         if let Some(track) = self.playlist.get_mut(idx) {
@@ -2930,7 +2932,11 @@ async fn fetch_lyrics_payload(
     let lr = fetch_lyrics(artist, title, proxy_opt)
         .await
         .map_err(|e| e.to_string())?;
-    let synced = lr.synced.as_deref().map(parse_synced_lrc).unwrap_or_default();
+    let synced = lr
+        .synced
+        .as_deref()
+        .map(parse_synced_lrc)
+        .unwrap_or_default();
     let plain = lr
         .plain
         .or_else(|| lr.synced.as_deref().map(strip_lrc_timestamps))

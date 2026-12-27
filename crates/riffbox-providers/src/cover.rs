@@ -31,7 +31,9 @@ pub async fn fetch_album_cover(
         return None;
     }
 
-    let mut builder = Client::builder().timeout(Duration::from_secs(8)).user_agent("RiffBox/0.12");
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("RiffBox/0.12");
     if let Some(url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(proxy) = Proxy::all(url) {
             builder = builder.proxy(proxy);
